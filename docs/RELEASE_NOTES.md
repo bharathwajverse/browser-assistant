@@ -1,3 +1,25 @@
+# Browser Assistant 2.9.61
+
+- This fork incorporates upstream fixes from 2.9.56, 2.9.57, 2.9.59 and 2.9.60. Upstream 2.9.58 reverted the feature merge; this release keeps the existing Ask, QA Control, scan history, launcher and practice tools.
+- Hosted HTTPS backend connections accept a saved URL and bearer password with exact host and origin checks. Custom hostnames are disabled when the API password is absent. Short provider completions release unused request output budget so subsequent verification can proceed; provider attempts and uncertain failures remain bounded.
+- Function-only Python solutions that explicitly return nested numeric lists are reviewed by values, order and shape rather than the judge's display spacing. Ordinary program output still needs exact formatting.
+- Math scans keep one TeX/MathML fraction and match exact rational equivalents to displayed choices. Wrong signs, denominators, units and ambiguous duplicates remain unconfirmed; Text and Vision still require independent checks.
+- The obsolete webpage-summary API is removed. General Ask remains available, and Text/Vision scans continue to handle page questions. No live course answer or submission was used in offline verification. Provider limits and model accuracy remain external limitations.
+
+# Browser Assistant 2.9.57
+
+- Fix reproduced false per-request output-budget exhaustion: previously every Groq attempt permanently charged its requested maximum even when it returned a short completion. Text, Vision and transport retries now share a single reserve/settle wrapper. Successful responses charge reported completion usage and release unused capacity for subsequent verification.
+- Known HTTP 401/402/403/413/429 rejections release their unused output reservation but still count toward the existing attempt limit. Timeouts, unknown usage, malformed usage and uncertain failures keep conservative reservations. Settlement happens only around the SDK call, so a later failed validation or nested retry cannot refund an earlier completed generation twice.
+- Attempt and output caps are retained at their existing defaults. A genuine budget exhaustion leaves the answer unconfirmed and identifies the application allowance rather than suggesting that a small question must be shortened or that a provider quota reset will fix it. Provider rate limits and answer verification remain enforced.
+- Offline regression coverage includes short-answer verification, key rotation, unknown usage, real budget caps, nested truncation retries and the Vision path. The reported production request's exact call sequence could not be read because Render's log retrieval was unavailable; no live course answer or submission was used to test the accounting fix.
+
+# Browser Assistant 2.9.56
+
+- Fix the hosted-connection regression introduced by the local-feature merge: the running Render backend rejected its public hostname with HTTP 400, and the latest extension had stopped reading saved backend settings. Restore the Backend connection popup and saved HTTPS URL/API password forwarding for health, scans and other allowed routes.
+- The backend accepts Render's documented exact `RENDER_EXTERNAL_HOSTNAME` only when `SERVER_API_TOKEN` is configured; it does not trust arbitrary Render tenants or forwarded host headers. Requests still require the configured bearer password and a permitted origin. Custom hosted domains use `SERVER_ALLOWED_HOSTS`. Local loopback defaults and the extension-owned private history boundary remain in place.
+- Invalid remote URLs are blocked rather than silently redirected to a local API. Requests refuse redirects, preventing private payloads from moving to another server. No credentials are included in this release.
+- Regression coverage includes hosted health/inference routing, bearer authentication, host/origin rejection, local defaults, private history restrictions and synthetic Chrome popup settings. Existing local tools and upstream changes from 2.9.54–2.9.55 are retained.
+
 # Browser Assistant 2.9.55
 
 - The Scan History button opens the extension-owned history page. Saved scans load and clear there without exposing history from other websites to a content script.

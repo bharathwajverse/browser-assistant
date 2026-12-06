@@ -14,11 +14,13 @@ The backend explicitly loads `server/.env`; process environment variables take p
 | FAST_SCAN_MODE | true; false enables additional normal MCQ review |
 | VISION_MAX_TOKENS | 1200; positive integer |
 | SERVER_HOST | 127.0.0.1; container overrides to 0.0.0.0 internally |
-| SERVER_ALLOWED_HOSTS | Optional additional hostnames; loopback names are allowed by default |
+| SERVER_ALLOWED_HOSTS | Optional additional hostnames, enabled only when `SERVER_API_TOKEN` is set; loopback names are allowed by default. With a token, Render's exact `RENDER_EXTERNAL_HOSTNAME` is added automatically; other hosted domains must be listed explicitly |
 | SERVER_API_TOKEN | Empty for loopback use. Required for a hosted API; requests must send it as `Authorization: Bearer <value>` |
 | HISTORY_DB_PATH | Empty preserves `server/scan_history.db`; an optional existing writable path supports explicit deployment storage |
 
 The extension uses `http://127.0.0.1:8000` by default. To use a hosted API, open the extension icon, enter its HTTPS URL and the same `SERVER_API_TOKEN` in **Backend connection**, then save. `/health` reports configuration, not successful provider authentication or Ollama reachability.
+
+Each HTTP request has a bounded Groq attempt count (`MAX_GROQ_CALLS_PER_REQUEST`, default 8) and output allowance (`MAX_GROQ_RESERVED_OUTPUT_TOKENS`, default 32768). Completed calls charge the provider's reported completion tokens, including reasoning, and release their unused reservation for verification. Unknown usage and uncertain transport outcomes retain the requested maximum. Known authentication, quota, size and rate-limit rejections release output reservations but still count as attempts. These application limits are separate from provider quotas and do not remove them.
 
 The five-image feature is preserved. The current Qwen vision API accepts three
 images per request: four/five unique images are read in ordered batches, then all
