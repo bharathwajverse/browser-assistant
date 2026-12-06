@@ -351,7 +351,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.57", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.61", lifespan=lifespan)
 install_local_guards(app)
 
 
@@ -2136,7 +2136,10 @@ async def solve_questions(content: PageContent):
 @app.post("/solve-vision")
 async def solve_vision(content: VisionContent):
     try:
-        return await asyncio.wait_for(_solve_vision(content), timeout=300)
+        # Keep request-local provider accounting in this task. wait_for creates
+        # a child task, so ContextVar updates cannot be observed by its caller.
+        async with asyncio.timeout(300):
+            return await _solve_vision(content)
     except asyncio.TimeoutError as exc:
         raise HTTPException(504, 'Vision processing exceeded the five-minute request deadline. No partial answer was returned.') from exc
 

@@ -1,3 +1,11 @@
+# Browser Assistant 2.9.61
+
+- This fork incorporates upstream fixes from 2.9.56, 2.9.57, 2.9.59 and 2.9.60. Upstream 2.9.58 reverted the feature merge; this release keeps the existing Ask, QA Control, scan history, launcher and practice tools.
+- Hosted HTTPS backend connections accept a saved URL and bearer password with exact host and origin checks. Custom hostnames are disabled when the API password is absent. Short provider completions release unused request output budget so subsequent verification can proceed; provider attempts and uncertain failures remain bounded.
+- Function-only Python solutions that explicitly return nested numeric lists are reviewed by values, order and shape rather than the judge's display spacing. Ordinary program output still needs exact formatting.
+- Math scans keep one TeX/MathML fraction and match exact rational equivalents to displayed choices. Wrong signs, denominators, units and ambiguous duplicates remain unconfirmed; Text and Vision still require independent checks.
+- The obsolete webpage-summary API is removed. General Ask remains available, and Text/Vision scans continue to handle page questions. No live course answer or submission was used in offline verification. Provider limits and model accuracy remain external limitations.
+
 # Browser Assistant 2.9.57
 
 - Fix reproduced false per-request output-budget exhaustion: previously every Groq attempt permanently charged its requested maximum even when it returned a short completion. Text, Vision and transport retries now share a single reserve/settle wrapper. Successful responses charge reported completion usage and release unused capacity for subsequent verification.

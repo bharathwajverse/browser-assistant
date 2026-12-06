@@ -1,4 +1,4 @@
-"""Offline API checks for full-page and selection summary endpoints."""
+"""Offline API checks for the general Ask endpoint."""
 
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -27,37 +27,10 @@ class StudyToolTests(unittest.TestCase):
         app.include_router(create_study_router(fake_groq, 'test-groq-model'))
         self.client = TestClient(app)
 
-    def test_summary_records_exact_extractor_evidence(self):
-        self.response = '{"summary":"Two steps.\\n    return x;"}'
-        result = self.client.post('/summarize', json={
-            'text': 'Line 1\n    return x;', 'source': 'selection', 'complete': False,
-        })
-        self.assertEqual(result.status_code, 200)
-        body = result.json()
-        self.assertEqual(body['summary'], 'Two steps.\n    return x;')
-        self.assertEqual(body['evidence'], {'source': 'selection', 'characters': 20, 'complete': False})
-        self.assertEqual(body['provider'], 'groq')
-        self.assertFalse(body['checks']['answer_verified'])
-        self.assertIn('Line 1\n    return x;', self.calls[0][0][1]['content'])
-
-    def test_summary_chunks_large_pages_without_failing(self):
-        self.response = '{"summary":"Section covered cleanly."}'
-        large_text = ('Line of content.\n' * 1500)  # > 12,000 chars, <= 60,000 chars
-        result = self.client.post('/summarize', json={'text': large_text, 'source': 'page', 'complete': True})
-        self.assertEqual(result.status_code, 200)
-        self.assertEqual(result.json()['evidence']['characters'], len(large_text))
-        self.assertGreater(len(self.calls), 1)
-
-    def test_summary_rejects_blank_and_oversize_without_provider_call(self):
-        for text in (' ', 'a' * 60001):
-            result = self.client.post('/summarize', json={'text': text})
-            self.assertEqual(result.status_code, 422)
+    def test_webpage_summary_endpoint_is_removed(self):
+        for content in ({'text': 'A webpage'}, {'text': ' ', 'source': 'selection'}):
+            self.assertEqual(self.client.post('/summarize', json=content).status_code, 404)
         self.assertEqual(self.calls, [])
-
-    def test_summary_rejects_malformed_provider_result(self):
-        self.response = 'not json'
-        result = self.client.post('/summarize', json={'text': 'A topic'})
-        self.assertEqual(result.status_code, 422)
 
     def test_practice_generate_route_removed(self):
         result = self.client.post('/practice/generate', json={'topic': 'arithmetic', 'question_type': 'mcq'})
@@ -103,7 +76,7 @@ class StudyToolTests(unittest.TestCase):
 
     def test_provider_failure_is_visible_and_does_not_fall_back(self):
         self.failure = RuntimeError('private provider failure')
-        result = self.client.post('/summarize', json={'text': 'Public source'})
+        result = self.client.post('/ask', json={'question': 'What is a stack?'})
         self.assertEqual(result.status_code, 503)
         self.assertNotIn('private provider failure', result.text)
         self.assertEqual(len(self.calls), 1)

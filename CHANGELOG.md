@@ -1,3 +1,12 @@
+# 2.9.61
+
+- Integrate upstream 2.9.56, 2.9.57, 2.9.59 and 2.9.60 fixes while preserving the fork's Ask, QA Control, private history, launcher and practice tools. Upstream 2.9.58 reverted those features and is not applied here.
+- Restore authenticated hosted-backend settings and settle request output budgets from actual provider usage, retaining bounded calls and conservative failure accounting.
+- Require the API password before any custom hostname can expose the backend.
+- Verify Python nested-list return values by numeric content and shape for explicit list-returning functions. Preserve exact stdout checks for ordinary programs.
+- Preserve TeX/MathML fractions from practice pages and bind exact rational equivalents to displayed math choices while rejecting ambiguous signs, units and duplicates.
+- Remove the obsolete webpage-summary backend route; Ask remains available for general questions, while Text and Vision scans retain independent verification for page questions.
+
 # 2.9.57
 
 - Settle per-request output reservations using reported completion usage so short answers leave room for independent verification instead of consuming their entire requested maximum.

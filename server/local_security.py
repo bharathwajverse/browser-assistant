@@ -25,8 +25,11 @@ def sanitize_data(value, secrets=()):
 
 def install_local_guards(app):
     allowed_hosts = {'localhost', '127.0.0.1', '::1', 'testserver'}
-    allowed_hosts.update(name.strip().lower() for name in os.getenv('SERVER_ALLOWED_HOSTS', '').split(',') if name.strip())
     api_token = os.getenv('SERVER_API_TOKEN', '').strip()
+    # An explicit public host must never turn an unauthenticated local API into
+    # a hosted one. Loopback and the isolated test host remain available.
+    if api_token:
+        allowed_hosts.update(name.strip().lower() for name in os.getenv('SERVER_ALLOWED_HOSTS', '').split(',') if name.strip())
     # Render supplies the exact service hostname. Do not trust forwarded headers
     # or every onrender.com tenant, and never enable it without API authentication.
     render_host = os.getenv('RENDER_EXTERNAL_HOSTNAME', '').strip().lower()
