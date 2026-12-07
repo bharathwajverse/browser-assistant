@@ -1,3 +1,17 @@
+# Browser Assistant 2.9.63
+
+- Incorporates the latest upstream 2.9.61 Python ellipsis validation and 2.9.62 matrix rendering fixes, preserving the fork's Ask, QA Control, private scan history, launcher and practice features.
+- Python prose containing `...` no longer causes a complete solution to be rejected. Executable placeholder values remain rejected.
+- Numeric matrix questions retain the same identity when TeX rerenders as MathML; labels, signs, rows and exact equivalent choices remain available to text and vision checks.
+- Existing token accounting, bounded attempts, authentication and login guards remain in place. The removed webpage-summary route stays removed. External provider compatibility, quota availability and universal correctness are not claimed by synthetic regression checks.
+- Text and vision prompts request direct question answers, and legacy general-scan flags cannot restore webpage-overview results. General Ask remains available.
+- General scan questions also retain direct answers through the opt-in local Ollama fallback when cloud providers are unavailable.
+
+Local verification: 317 extension tests, 282 backend tests, 36 cleanup assertions
+and three Chromium recovery/matrix tests passed. Mocked text and 1/3/5-image
+HTTP smoke checks passed without touching the production database. All three
+release ZIPs passed content, checksum and archive integrity checks.
+
 # Browser Assistant 2.9.61
 
 - This fork incorporates upstream fixes from 2.9.56, 2.9.57, 2.9.59 and 2.9.60. Upstream 2.9.58 reverted the feature merge; this release keeps the existing Ask, QA Control, scan history, launcher and practice tools.

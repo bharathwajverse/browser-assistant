@@ -1,3 +1,12 @@
+# 2.9.63
+
+- Selectively integrate upstream 2.9.61 and 2.9.62 without removing Ask, QA Control, private history, launcher, practice tools, login guards or request accounting.
+- Accept complete Python code containing ellipses in docstrings, comments and strings while still rejecting executable placeholder Ellipsis values.
+- Keep numeric matrix question and answer identities stable across raw TeX and rendered MathML, preserving every row, sign and matrix label. Bind exact equivalent numeric matrix choices for text and vision verification.
+- Keep the webpage-summary feature removed. Provider quotas and universal answer accuracy are not guaranteed; existing verification and bounded retry controls remain active.
+- Preserve the installed question-first text/vision behavior and reject automatic webpage-overview results even when an older client sends its legacy general-scan flag.
+- Keep general-question answers working through the explicitly enabled local Ollama fallback when cloud providers are unavailable.
+
 # 2.9.61
 
 - Integrate upstream 2.9.56, 2.9.57, 2.9.59 and 2.9.60 fixes while preserving the fork's Ask, QA Control, private history, launcher and practice tools. Upstream 2.9.58 reverted those features and is not applied here.
