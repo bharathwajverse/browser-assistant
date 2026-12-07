@@ -250,6 +250,13 @@ MAX_GROQ_CALLS_PER_REQUEST = max(1, min(32, int(os.getenv("MAX_GROQ_CALLS_PER_RE
 MAX_GROQ_RESERVED_OUTPUT_TOKENS = max(1024, min(131072, int(os.getenv("MAX_GROQ_RESERVED_OUTPUT_TOKENS", "32768"))))
 # Immutable tuple: (provider calls, settled completion tokens + in-flight reservations).
 _groq_budget: ContextVar[tuple[int, int] | None] = ContextVar("groq_request_budget", default=None)
+_ask_local_attempt_reserved: ContextVar[bool] = ContextVar("ask_local_attempt_reserved", default=False)
+
+
+class AskCloudAllowanceUsed(RuntimeError):
+    """Stop Ask cloud retries while preserving one attempt for its local fallback."""
+
+
 VISION_MAX_TOKENS = int(os.getenv("VISION_MAX_TOKENS", "4096"))
 _vision_key_cooldowns: dict[tuple[str, int], float] = {}
 _groq_key_cooldowns: dict[int, float] = {}
@@ -351,7 +358,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.63", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.64", lifespan=lifespan)
 install_local_guards(app)
 
 
@@ -658,6 +665,9 @@ def _reserve_groq_call(output_limit: int) -> None:
         raise HTTPException(422, detail={"code": "provider_budget_exhausted",
             "reason": "call_limit" if calls >= MAX_GROQ_CALLS_PER_REQUEST else "output_limit",
             "message": "This scan used its bounded AI retry allowance before an answer could be verified. Retry the current question; no unverified answer was returned."})
+    if (_ask_local_attempt_reserved.get() and MAX_GROQ_CALLS_PER_REQUEST >= 2
+            and calls >= MAX_GROQ_CALLS_PER_REQUEST - 1):
+        raise AskCloudAllowanceUsed("Cloud attempt allowance preserved for local fallback")
     _groq_budget.set((calls + 1, reserved_tokens + output_limit))
 
 
@@ -855,26 +865,31 @@ async def try_groq_resilient(messages: list, model: str = None, temperature: flo
         if not candidate:
             continue
         try:
-            return await try_groq(messages, model=candidate, temperature=temperature, structured=structured,
-                                  _token_limit=_token_limit, allow_length_retry=allow_length_retry)
-        except HTTPException:
+            raw = await try_groq(messages, model=candidate, temperature=temperature, structured=structured,
+                                 _token_limit=_token_limit, allow_length_retry=allow_length_retry)
+            return ProviderText(raw, candidate)
+        except (HTTPException, AskCloudAllowanceUsed):
             raise
         except Exception as exc:
             last_exc = exc
-            logger.warning("Model %s failed for study request (%s); trying next model.", candidate, exc)
+            logger.warning("Model %s failed for study request (%s); trying next model.", candidate, type(exc).__name__)
     if last_exc is not None:
         raise last_exc
     raise RuntimeError("No Groq models are configured.")
 
 
-async def try_ollama(messages: list, temperature: float = 0.0) -> str:
+async def try_ollama(messages: list, temperature: float = 0.0, *, _token_limit: int | None = None) -> str:
     """Call the local Ollama model and keep it warm for later fallback requests."""
     loop = asyncio.get_running_loop()
+    options = {"temperature": temperature, "num_ctx": OLLAMA_NUM_CTX}
+    if _token_limit is not None:
+        _reserve_groq_call(_token_limit)
+        options = {**options, "num_predict": _token_limit}
     def local_chat():
         # The transport timeout bounds the worker too, not only the awaiting task.
         with ollama.Client(timeout=OLLAMA_TIMEOUT_SECONDS) as client:
             return client.chat(model=OLLAMA_MODEL, messages=messages,
-                options={"temperature":temperature, "num_ctx":OLLAMA_NUM_CTX}, keep_alive=OLLAMA_KEEP_ALIVE)
+                options=options, keep_alive=OLLAMA_KEEP_ALIVE)
     try:
         response = await asyncio.wait_for(
             loop.run_in_executor(None, local_chat),
@@ -2800,8 +2815,23 @@ def normalize_vision_results(raw: str) -> str:
 
 
 from journal import register_journal, load_syllabus
-from study_tools import create_study_router
-app.include_router(create_study_router(try_groq_resilient, GROQ_TEXT_MODEL))
+from study_tools import ProviderText, create_study_router
+
+
+async def try_ask_cloud(messages: list, **options) -> str:
+    token = _ask_local_attempt_reserved.set(ENABLE_OLLAMA_FALLBACK)
+    try:
+        return await try_groq_resilient(messages, **options)
+    finally:
+        _ask_local_attempt_reserved.reset(token)
+
+
+async def try_ask_local(messages: list, **options) -> str:
+    return await try_ollama(messages, **options)
+
+
+app.include_router(create_study_router(try_ask_cloud, GROQ_TEXT_MODEL,
+    local_call=try_ask_local, local_model=OLLAMA_MODEL, local_enabled=lambda: ENABLE_OLLAMA_FALLBACK))
 register_journal(app, try_journal_cloud, try_ollama if ENABLE_OLLAMA_FALLBACK else None)
 
 if __name__ == "__main__":

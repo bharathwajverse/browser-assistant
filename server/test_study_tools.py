@@ -74,12 +74,186 @@ class StudyToolTests(unittest.TestCase):
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.headers.get('retry-after'), '17')
 
-    def test_provider_failure_is_visible_and_does_not_fall_back(self):
+    def test_provider_failure_without_opt_in_is_visible_and_does_not_fall_back(self):
         self.failure = RuntimeError('private provider failure')
         result = self.client.post('/ask', json={'question': 'What is a stack?'})
         self.assertEqual(result.status_code, 503)
         self.assertNotIn('private provider failure', result.text)
         self.assertEqual(len(self.calls), 1)
+
+    def test_real_ask_opt_in_fallback_is_bounded_and_reports_local_model(self):
+        with patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), \
+             patch.object(main, 'try_groq', AsyncMock(side_effect=HTTPException(429, 'quota'))), \
+             patch.object(main, 'try_ollama', AsyncMock(return_value='{"answer":"Local answer","uncertain":true}')) as local:
+            with TestClient(main.app) as client:
+                response = client.post('/ask', json={'question': 'Explain a stack.'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['provider'], 'ollama')
+        self.assertEqual(response.json()['model'], main.OLLAMA_MODEL)
+        self.assertTrue(response.json()['uncertain'])
+        self.assertFalse(response.json()['checks']['independently_verified'])
+        local.assert_awaited_once()
+        self.assertEqual(local.await_args.kwargs['_token_limit'], 1024)
+
+    def test_real_ask_disabled_fallback_preserves_cooldown(self):
+        failure = HTTPException(429, {'code': 'groq_cooldown'}, headers={'Retry-After': '17'})
+        with patch.object(main, 'ENABLE_OLLAMA_FALLBACK', False), \
+             patch.object(main, 'try_groq', AsyncMock(side_effect=failure)), \
+             patch.object(main, 'try_ollama', AsyncMock()) as local:
+            with TestClient(main.app) as client:
+                response = client.post('/ask', json={'question': 'Explain a stack.'})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers['retry-after'], '17')
+        local.assert_not_awaited()
+
+    def test_real_ask_reports_successful_backup_cloud_model(self):
+        with patch.object(main, 'try_groq', AsyncMock(side_effect=[RuntimeError('unavailable'), '{"answer":"Backup answer","uncertain":false}'])), \
+             patch.object(main, 'TEXT_MODELS', [main.GROQ_TEXT_MODEL, 'backup-model']):
+            with TestClient(main.app) as client:
+                response = client.post('/ask', json={'question': 'Explain a stack.'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['provider'], 'groq')
+        self.assertEqual(response.json()['model'], 'backup-model')
+
+    def test_real_ask_local_failure_is_redacted_and_not_retried(self):
+        with patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), \
+             patch.object(main, 'try_groq', AsyncMock(side_effect=HTTPException(503, 'private cloud secret'))), \
+             patch.object(main, 'try_ollama', AsyncMock(side_effect=RuntimeError('private local secret'))) as local:
+            with TestClient(main.app) as client:
+                response = client.post('/ask', json={'question': 'Explain a stack.'})
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn('private', response.text)
+        local.assert_awaited_once()
+
+    def test_real_ask_does_not_fallback_on_input_or_budget_errors(self):
+        for failure in (HTTPException(413, 'input too large'), HTTPException(422, {'code': 'provider_budget_exhausted'}),
+                        HTTPException(429, {'code': 'request_budget_exhausted'})):
+            with self.subTest(failure=failure.detail), patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), \
+                 patch.object(main, 'try_groq', AsyncMock(side_effect=failure)), \
+                 patch.object(main, 'try_ollama', AsyncMock()) as local:
+                with TestClient(main.app) as client:
+                    response = client.post('/ask', json={'question': 'Explain a stack.'})
+                self.assertEqual(response.status_code, failure.status_code)
+                local.assert_not_awaited()
+
+    def test_enabled_fallback_does_not_hide_malformed_cloud_answer(self):
+        with patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), \
+             patch.object(main, 'try_groq', AsyncMock(return_value='{"answer":""}')), \
+             patch.object(main, 'try_ollama', AsyncMock()) as local:
+            with TestClient(main.app) as client:
+                response = client.post('/ask', json={'question': 'Explain a stack.'})
+        self.assertEqual(response.status_code, 422)
+        local.assert_not_awaited()
+
+    def test_local_invalid_answer_is_rejected_without_retry(self):
+        with patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), \
+             patch.object(main, 'try_groq', AsyncMock(side_effect=HTTPException(429, 'quota'))), \
+             patch.object(main, 'try_ollama', AsyncMock(return_value='{"answer":"", "uncertain":false}')) as local:
+            with TestClient(main.app) as client:
+                response = client.post('/ask', json={'question': 'Explain a stack.'})
+        self.assertEqual(response.status_code, 422)
+        local.assert_awaited_once()
+
+
+class BoundedLocalAskTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_quota_rotation_leaves_one_shared_attempt_for_opt_in_local(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, Mock
+        failure = RuntimeError('HTTP 429 quota exceeded')
+        failure.status_code = 429
+        cloud = Mock(side_effect=failure)
+        clients = [SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=cloud)), close=Mock()) for _ in range(4)]
+        local = MagicMock()
+        local.__enter__.return_value.chat.return_value = {'message': {'content': '{"answer":"Recovered","uncertain":true}'}}
+        with patch.object(main, '_groq_clients', clients), patch.object(main, '_groq_key_cooldowns', {}), \
+             patch.object(main, '_groq_disabled_until', 0), patch.object(main, '_groq_key_index', 0), \
+             patch.object(main, 'MAX_GROQ_CALLS_PER_REQUEST', 3), patch.object(main, 'MAX_GROQ_RESERVED_OUTPUT_TOKENS', 1024), \
+             patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), \
+             patch.object(main.ollama, 'Client', return_value=local):
+            with TestClient(main.app) as client:
+                response = client.post('/ask', json={'question': 'Explain a stack.'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['provider'], 'ollama')
+        self.assertEqual(cloud.call_count, 2)
+        local.__enter__.return_value.chat.assert_called_once()
+
+    async def test_ask_reservation_does_not_bypass_true_attempt_or_output_exhaustion(self):
+        for cap, used in ((1, (1, 0)), (3, (2, 2048))):
+            with self.subTest(cap=cap, used=used):
+                budget = main._groq_budget.set(used)
+                slot = main._ask_local_attempt_reserved.set(True)
+                try:
+                    with patch.object(main, 'MAX_GROQ_CALLS_PER_REQUEST', cap), \
+                         patch.object(main, 'MAX_GROQ_RESERVED_OUTPUT_TOKENS', 2048), \
+                         patch.object(main, 'try_groq') as cloud, patch.object(main.ollama, 'Client') as local:
+                        with self.assertRaises(HTTPException) as failure:
+                            await main.try_ollama([], _token_limit=1024)
+                        self.assertEqual(failure.exception.detail['code'], 'provider_budget_exhausted')
+                        local.assert_not_called()
+                        cloud.assert_not_called()
+                finally:
+                    main._ask_local_attempt_reserved.reset(slot)
+                    main._groq_budget.reset(budget)
+
+    async def test_ask_reservation_is_scoped_to_opt_in_cloud_wrapper(self):
+        async def cloud(*args, **kwargs):
+            self.assertEqual(main._ask_local_attempt_reserved.get(), main.ENABLE_OLLAMA_FALLBACK)
+            return 'answer'
+        for enabled in (True, False):
+            with patch.object(main, 'ENABLE_OLLAMA_FALLBACK', enabled), patch.object(main, 'try_groq_resilient', cloud):
+                self.assertEqual(await main.try_ask_cloud([]), 'answer')
+            self.assertFalse(main._ask_local_attempt_reserved.get())
+
+    async def test_real_unknown_usage_and_single_attempt_cap_still_block_local(self):
+        from unittest.mock import Mock
+        for cap, error, expected_calls, expected_output in (
+            (3, TimeoutError('connection timed out'), 2, 2048),
+            (1, RuntimeError('HTTP 429 quota exceeded'), 1, 1024),
+        ):
+            with self.subTest(cap=cap):
+                budget = main._groq_budget.set((0, 0))
+                transport = Mock(side_effect=error)
+                try:
+                    with patch.object(main, '_groq_clients', [Mock(_ba_managed_key=None) for _ in range(4)]), \
+                         patch.object(main, '_groq_key_cooldowns', {}), patch.object(main, '_groq_disabled_until', 0), \
+                         patch.object(main, '_call_groq_with_headers', transport), patch.object(main, '_refresh_managed_groq_clients', return_value=False), \
+                         patch.object(main, 'MAX_GROQ_CALLS_PER_REQUEST', cap), \
+                         patch.object(main, 'MAX_GROQ_RESERVED_OUTPUT_TOKENS', 2048), \
+                         patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), patch.object(main.ollama, 'Client') as local:
+                        with self.assertRaises(HTTPException) as failure:
+                            await main.try_ask_cloud([], _token_limit=1024, allow_length_retry=False)
+                        self.assertEqual(failure.exception.detail['code'], 'provider_budget_exhausted')
+                        self.assertEqual(transport.call_count, expected_calls)
+                        self.assertEqual(main._groq_budget.get(), (expected_calls, expected_output))
+                        with self.assertRaises(HTTPException):
+                            await main.try_ask_local([], _token_limit=1024)
+                        local.assert_not_called()
+                finally:
+                    main._groq_budget.reset(budget)
+
+    async def test_local_output_limit_reaches_transport_and_request_budget(self):
+        from unittest.mock import MagicMock
+        client = MagicMock()
+        client.__enter__.return_value.chat.return_value = {'message': {'content': 'answer'}}
+        budget = main._groq_budget.set((0, 0))
+        try:
+            with patch.object(main.ollama, 'Client', return_value=client):
+                self.assertEqual(await main.try_ollama([], _token_limit=1024), 'answer')
+            self.assertEqual(client.__enter__.return_value.chat.call_args.kwargs['options']['num_predict'], 1024)
+            self.assertEqual(main._groq_budget.get(), (1, 1024))
+        finally:
+            main._groq_budget.reset(budget)
+
+    async def test_exhausted_request_budget_prevents_local_transport(self):
+        budget = main._groq_budget.set((main.MAX_GROQ_CALLS_PER_REQUEST, 0))
+        try:
+            with patch.object(main.ollama, 'Client') as client:
+                with self.assertRaises(HTTPException) as failure:
+                    await main.try_ollama([], _token_limit=1024)
+                self.assertEqual(failure.exception.detail['code'], 'provider_budget_exhausted')
+                client.assert_not_called()
+        finally:
+            main._groq_budget.reset(budget)
 
 
 class GeneralScanAndRotationTests(unittest.IsolatedAsyncioTestCase):

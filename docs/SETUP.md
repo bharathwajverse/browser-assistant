@@ -9,6 +9,7 @@ The backend explicitly loads `server/.env`; process environment variables take p
 | GROQ_VISION_MODEL | qwen/qwen3.8-27b; must support images and be available on your account |
 | GROQ_VISION_FALLBACK_MODELS | Optional comma-separated vision model IDs available on your account; no speculative default |
 | OLLAMA_MODEL | llama3; install separately |
+| ENABLE_OLLAMA_FALLBACK | false; set true to allow local text/Ask fallback after cloud unavailability |
 | OLLAMA_HOST | Ollama SDK default; normally http://127.0.0.1:11434 |
 | CODE_DEFAULT_LANGUAGE | python; also cpp, java, javascript, c, csharp, go, rust, kotlin, php, sql |
 | FAST_SCAN_MODE | true; false enables additional normal MCQ review |
@@ -21,6 +22,8 @@ The backend explicitly loads `server/.env`; process environment variables take p
 The extension uses `http://127.0.0.1:8000` by default. To use a hosted API, open the extension icon, enter its HTTPS URL and the same `SERVER_API_TOKEN` in **Backend connection**, then save. `/health` reports configuration, not successful provider authentication or Ollama reachability.
 
 Each HTTP request has a bounded Groq attempt count (`MAX_GROQ_CALLS_PER_REQUEST`, default 8) and output allowance (`MAX_GROQ_RESERVED_OUTPUT_TOKENS`, default 32768). Completed calls charge the provider's reported completion tokens, including reasoning, and release their unused reservation for verification. Unknown usage and uncertain transport outcomes retain the requested maximum. Known authentication, quota, size and rate-limit rejections release output reservations but still count as attempts. These application limits are separate from provider quotas and do not remove them.
+
+Ask's opt-in local fallback shares the remaining request attempt/output budget. With at least two configured attempts, Ask preserves one attempt for local recovery instead of spending the entire allowance rotating unavailable cloud keys. A one-attempt configuration may exhaust its allowance on the cloud call, and unknown provider usage can consume the remaining output budget; neither condition permits an extra local call. Other scan retry behavior is unchanged.
 
 The five-image feature is preserved. The current Qwen vision API accepts three
 images per request: four/five unique images are read in ordered batches, then all
