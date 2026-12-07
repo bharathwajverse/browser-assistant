@@ -81,7 +81,7 @@ Use Python 3.11 or later. If the Windows launcher cannot find your installed Pyt
 
 For cloud inference, set `GROQ_API_KEY` in your `.env` to your own key from [Groq Console](https://console.groq.com/). Text and vision model IDs are configurable; provider availability and account access can change. The example matches implementation defaults, not a guarantee that a model is available to your account.
 
-For local text inference, install [Ollama](https://github.com/ollama/ollama), run `ollama pull llama3`, and ensure its service is running. Leave all Groq key fields empty to keep text inference on Ollama; when a Groq key is present, Groq is tried first. Set `OLLAMA_MODEL` to an installed model name. Vision scans require Groq and have no Ollama fallback. See [configuration and troubleshooting](docs/SETUP.md).
+For local text inference, install [Ollama](https://github.com/ollama/ollama), run `ollama pull llama3`, and ensure its service is running. Set `ENABLE_OLLAMA_FALLBACK=true` and `OLLAMA_MODEL` to an installed model name. Groq is tried first when available; leaving all Groq key fields empty allows text inference through the enabled local fallback. Ask also permits one local attempt after cloud access/quota failure, capped at 1,024 output tokens with the existing request budget and timeout. Ask displays direct answers without independent verification; its API reports the actual provider and model. Vision scans require Groq and have no Ollama fallback. See [API details](docs/API.md) and [configuration and troubleshooting](docs/SETUP.md).
 
 ### Install and try the extension
 

@@ -1,3 +1,8 @@
+# 2.9.64
+
+- Let typed Ask questions use one bounded local Ollama attempt after cloud access or quota failure, only when local fallback is explicitly enabled. Preserve cooldown responses when it is disabled, and keep input, output and request retry limits.
+- Report the actual successful cloud or local model in Ask responses and redact unavailable-provider failures. Keep malformed answers rejected and webpage summaries removed.
+
 # 2.9.63
 
 - Selectively integrate upstream 2.9.61 and 2.9.62 without removing Ask, QA Control, private history, launcher, practice tools, login guards or request accounting.

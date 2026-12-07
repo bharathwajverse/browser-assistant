@@ -8,6 +8,7 @@ Default base: `http://127.0.0.1:8000`. Interactive schemas: `/docs`; machine-rea
 | GET | /practice | Bundled HTML fixture |
 | POST | /solve | Text inference: Groq first, then Ollama fallback |
 | POST | /solve-vision | Visible screenshot inference through Groq only |
+| POST | /ask | General typed question; Groq first, optional bounded Ollama fallback |
 | GET | /extension-release | Current workspace extension version, read from disk |
 | POST | /journal | Syllabus-based five-section journal generation |
 | GET | /history | `{ "items": [...] }`, newest first; limit default 20, range 1–100 |
@@ -15,6 +16,8 @@ Default base: `http://127.0.0.1:8000`. Interactive schemas: `/docs`; machine-rea
 | DELETE | /history | Delete rows; 204 with no body |
 
 `/health` returns `status`, `groq_configured`, `groq_api_keys`, `groq_active_key`, `ollama_model`, `groq_text_model`, `groq_vision_model`, and `code_default_language`. A configured key has not necessarily been authenticated.
+
+`/ask` accepts `{"question":"What is a stack?"}` with a nonblank question up to 6,000 characters. It sends only the question and returns `answer`, `uncertain`, the actual `provider`/`model`, and `checks` (`format_validated: true`, `independently_verified: false`). Each generation is capped at 1,024 output tokens, with no output-length retry. When cloud access or quota is unavailable, `ENABLE_OLLAMA_FALLBACK=true` permits one local attempt using `OLLAMA_MODEL`, under the existing request attempt/output budget and Ollama timeout. The default disables local fallback. Input/budget errors and malformed answers do not trigger another provider. Without local recovery, cooldowns retain HTTP 429 and `Retry-After`; other unavailable-provider failures return a redacted 503. This endpoint does not summarize webpages or independently verify answers.
 
 Text requests require `text` and `url`; vision requests require `image` (base64 data URL) and `url`. Both accept `practice_type` (default `auto`) and optional `language`. Use `auto`, `mcq`, `math`, or `code` as the caller intent; the schema does not enum-validate practice_type. Image strings are limited to 27,000,000 characters.
 

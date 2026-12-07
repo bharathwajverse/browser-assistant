@@ -1,3 +1,13 @@
+# Browser Assistant 2.9.64
+
+- Typed Ask questions can recover from unavailable cloud access or quota through one local Ollama attempt when `ENABLE_OLLAMA_FALLBACK=true`. Local fallback remains disabled by default. Both providers keep a 1,024-token generation cap; local inference also uses the existing request budget and transport timeout. With at least two configured attempts, Ask preserves one for local recovery; true attempt/output exhaustion still blocks extra calls.
+- Ask reports the provider and model that actually answered, including backup cloud models. Invalid answers remain rejected; local failures are redacted and do not loop. Input and request-budget errors do not trigger fallback. Ask answers remain explicitly unverified, and webpage summaries stay removed.
+- Existing page scans, QA Control, coding tools, private history, launcher and practice features are retained.
+
+Local verification: 317 extension tests, 295 backend tests and 36 cleanup assertions
+passed. Mocked text and 1/3/5-image HTTP smoke checks passed without touching the
+production database. Release inputs and all three ZIP archives passed validation.
+
 # Browser Assistant 2.9.63
 
 - Incorporates the latest upstream 2.9.61 Python ellipsis validation and 2.9.62 matrix rendering fixes, preserving the fork's Ask, QA Control, private scan history, launcher and practice features.
