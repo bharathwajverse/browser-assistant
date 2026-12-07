@@ -1171,20 +1171,13 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
                        else item for item in parsed]
     if not isinstance(parsed, list):
         raise ValueError('Expected a JSON array of solution objects')
-    if (allow_overview and not require_code and len(parsed) == 1
-            and isinstance(parsed[0], dict) and is_displayable_overview(parsed[0])):
-        return json.dumps(parsed)
     code_items = [item for item in parsed if isinstance(item, dict) and item.get('type') == 'code']
     if require_code and not code_items:
         raise ValueError('Code mode response did not contain a code solution')
-    allowed_types = {'mcq', 'code', 'overview', 'theory'} if (allow_overview and not require_code) else {'mcq', 'code'}
+    allowed_types = {'mcq', 'code', 'theory'} if (allow_overview and not require_code) else {'mcq', 'code'}
     for item in parsed:
         if not isinstance(item, dict) or item.get('type') not in allowed_types:
             raise ValueError('Every result must be a displayable MCQ or code solution')
-        if item['type'] == 'overview':
-            if not is_displayable_overview(item):
-                raise ValueError('Overview result must include non-empty title and summary')
-            continue
         if item['type'] == 'theory':
             if not is_displayable_theory(item):
                 raise ValueError('Theory result must contain a non-empty answer')
@@ -1289,9 +1282,8 @@ IMPORTANT: This is a CODING PRACTICE session.
         type_instruction = (
             """
 Context Detection Required:
-- Read the ENTIRE supplied webpage from top to bottom cleanly.
+- Answer supplied questions directly; do not generate an automatic webpage summary.
 - If there is a [USER QUESTION] or general/conceptual/unrelated questions anywhere on the page, answer EVERY question clearly and directly using {"type":"theory","question":"...","reasoning":"...","answer":"..."}.
-- If the page is an article, documentation, dashboard, or general webpage (or in addition to questions), explain what the webpage is and summarize it from top to bottom using {"type":"overview","title":"...","summary":"..."}.
 - If there are multiple-choice options (A, B, C, D) or radio buttons mentioned, treat them as "mcq".
 - Only return "code" when the prompt genuinely asks to write/implement code.
 """
@@ -1354,10 +1346,6 @@ COMMON TRAPS TO AVOID:
 
 OUTPUT FORMAT — respond with ONLY a JSON array, no other text:
 [{{
-  "type": "overview",
-  "title": "concise topic or page title (when summarizing/explaining a page)",
-  "summary": "clear top-to-bottom explanation of what this webpage is and its key points"
-}}, {{
   "type": "theory",
   "question": "question text",
   "reasoning": "clear reasoning",
@@ -1467,12 +1455,11 @@ def build_vision_system_prompt(language: str | None = None, *, allow_overview: b
     overview_instructions = (
         '\nFULL-PAGE & GENERAL QUESTION RULES:\n'
         '- You may receive multiple screenshots spanning the entire webpage from top to bottom plus page text or a [USER QUESTION].\n'
-        '- Understand what the webpage is overall and summarize its full top-to-bottom contents using '
-        '{"type":"overview","title":"clear page title/topic","summary":"complete top-to-bottom summary of what this page is and contains"}.\n'
+        '- Answer the supplied questions directly; do not generate an automatic webpage summary.\n'
         '- If the page contains general, conceptual, short-answer, or unrelated questions (or a [USER QUESTION]), '
         'answer each directly using {"type":"theory","question":"the question","reasoning":"concise reasoning","answer":"clear complete answer"}.\n'
         '- If multiple-choice questions are shown, return "mcq" objects; if coding problems are shown, return "code" objects.\n'
-        '- You may return multiple items (e.g. an overview plus theory/mcq answers) in one JSON array.\n'
+        '- You may return multiple question answers (theory/mcq/code) in one JSON array.\n'
         if allow_overview else ''
     )
     prompt = f"""Analyze a screenshot using only readable visual evidence and the supplied question context.
@@ -1513,8 +1500,7 @@ COMMON TRAPS TO AVOID:
 - Variable scope in loops
 
 OUTPUT FORMAT — respond with ONLY a JSON array, no other text:
-[{{"type": "overview", "title": "page topic or title", "summary": "complete summary from top to bottom"}},
- {{"type": "theory", "question": "exact question text", "reasoning": "clear reasoning", "answer": "complete direct answer"}},
+[{{"type": "theory", "question": "exact question text", "reasoning": "clear reasoning", "answer": "complete direct answer"}},
  {{"type": "mcq", "question": "exact question text", "reasoning": "step-by-step reasoning", "answer": "Option X: exact option text"}},
  {{"type": "code", "title": "Solution", "language": "{language}", "approach": "brief algorithm", "time_complexity": "O(...)", "space_complexity": "O(...)", "code": "complete {language_name} code"}}]
 
@@ -2105,6 +2091,7 @@ async def solve_questions(content: PageContent):
                 ollama_messages,
                 language,
                 require_code=require_code,
+                allow_overview=allow_overview,
                 review_code=strict_code_review if require_code else True,
                 reviewer=try_independent_code_review if strict_code_review else None,
                 starter_code=content.starter_code,
@@ -2451,7 +2438,7 @@ async def _solve_vision(content: VisionContent):
                 system_prompt += '\n' + RELATIVE_PERCENTAGE_INSTRUCTION
             vision_prompt = "Identify and solve all visible questions using readable evidence."
             if allow_overview:
-                vision_prompt += " If the screenshot instead shows an assignment overview or instructions, summarize the visible requirements."
+                vision_prompt += " Answer only the supplied questions; if none is present, return an empty array. Do not summarize the webpage."
             if is_code_scan:
                 vision_prompt += (
                     f" The locked code language is {LANGUAGE_NAMES[language]} ({language}); "
@@ -2781,7 +2768,7 @@ def has_usable_results(results_json: str) -> bool:
                 code = item.get("code") or item.get("answer")
                 if not isinstance(code, str) or not code.strip():
                     return False
-            elif is_displayable_overview(item) or is_displayable_theory(item):
+            elif is_displayable_theory(item):
                 continue
             else:
                 return False

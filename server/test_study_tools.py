@@ -96,11 +96,11 @@ class GeneralScanAndRotationTests(unittest.IsolatedAsyncioTestCase):
             out = await main.try_groq([{'role': 'user', 'content': 'hi'}], model='openai/gpt-oss-120b')
         self.assertEqual(out, 'ok-from-key-2')
 
-    async def test_solve_general_scan_answers_unrelated_question_and_overview(self):
+    async def test_solve_general_scan_answers_unrelated_question_without_summary(self):
         from unittest.mock import AsyncMock, patch
         import main
 
-        payload = '[{"type":"overview","title":"Docs","summary":"Overview of docs."},{"type":"theory","question":"What is photosynthesis?","reasoning":"Plant biology","answer":"Light energy converted into chemical energy."}]'
+        payload = '[{"type":"theory","question":"What is photosynthesis?","reasoning":"Plant biology","answer":"Light energy converted into chemical energy."}]'
         with patch.object(main, 'try_groq', AsyncMock(return_value=payload)), \
              patch.object(main, 'TEXT_MODELS', ['openai/gpt-oss-120b']):
             res = await main.solve_questions(main.PageContent(
@@ -111,9 +111,9 @@ class GeneralScanAndRotationTests(unittest.IsolatedAsyncioTestCase):
                 general_scan=True,
             ))
         self.assertIn('photosynthesis', res['results'].lower())
-        self.assertIn('overview', res['results'].lower())
+        self.assertNotIn('overview', res['results'].lower())
 
-    async def test_vision_general_scan_handles_overview_and_theory(self):
+    async def test_vision_general_scan_answers_question_without_summary(self):
         import base64
         from io import BytesIO
         from types import SimpleNamespace
@@ -124,7 +124,7 @@ class GeneralScanAndRotationTests(unittest.IsolatedAsyncioTestCase):
         buf = BytesIO()
         Image.new('RGB', (32, 32), color='white').save(buf, format='PNG')
         img_url = 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode()
-        reply = '[{"type":"overview","title":"Full Page","summary":"Top to bottom summary."},{"type":"theory","question":"Capital of France?","reasoning":"Geography","answer":"Paris"}]'
+        reply = '[{"type":"theory","question":"Capital of France?","reasoning":"Geography","answer":"Paris"}]'
         create = Mock(return_value=SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content=reply))]))
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.object(main, '_groq_clients', [client]), \
@@ -140,7 +140,7 @@ class GeneralScanAndRotationTests(unittest.IsolatedAsyncioTestCase):
                 general_scan=True,
             ))
         self.assertIn('Paris', res['results'])
-        self.assertIn('Top to bottom summary.', res['results'])
+        self.assertNotIn('overview', res['results'])
 
 
 if __name__ == '__main__':
