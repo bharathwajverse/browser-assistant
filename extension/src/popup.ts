@@ -1,25 +1,31 @@
 // Popup health check script
 const el = document.getElementById('server-status');
-new Promise<{ groq_configured?: boolean }>((resolve, reject) => {
-    chrome.runtime.sendMessage(
-        { action: 'apiRequest', path: '/health', method: 'GET' },
-        (response) => {
-            if (chrome.runtime.lastError || !response || response.error || !response.ok) {
-                reject(new Error(response?.error || 'Server unavailable'));
-                return;
-            }
-            resolve(response.data);
-        },
-    );
-})
-    .then(d => {
-        el.textContent = d.groq_configured ? 'online (Groq ✓)' : 'online (no Groq key)';
-        el.className = 'online';
+function checkPopupHealth() {
+    if (!el) return;
+    el.textContent = 'Checking…';
+    el.className = '';
+    new Promise<{ groq_configured?: boolean }>((resolve, reject) => {
+        chrome.runtime.sendMessage(
+            { action: 'apiRequest', path: '/health', method: 'GET' },
+            (response) => {
+                if (chrome.runtime.lastError || !response || response.error || !response.ok) {
+                    reject(new Error(response?.error || 'Server unavailable'));
+                    return;
+                }
+                resolve(response.data);
+            },
+        );
     })
-    .catch(() => {
-        el.textContent = 'offline';
-        el.className = 'offline';
-    });
+        .then(d => {
+            el.textContent = d.groq_configured ? 'online (Groq ✓)' : 'online (no Groq key)';
+            el.className = 'online';
+        })
+        .catch(() => {
+            el.textContent = 'offline';
+            el.className = 'offline';
+        });
+}
+checkPopupHealth();
 
 const backendUrl = document.querySelector<HTMLInputElement>('#backend-url');
 const backendToken = document.querySelector<HTMLInputElement>('#backend-token');
@@ -29,6 +35,14 @@ void chrome.storage.local.get(['assistantBackendUrl', 'assistantBackendToken']).
     if (backendUrl) backendUrl.value = typeof saved.assistantBackendUrl === 'string' ? saved.assistantBackendUrl : '';
     if (backendToken) backendToken.value = typeof saved.assistantBackendToken === 'string' ? saved.assistantBackendToken : '';
 });
+for (const input of [backendUrl, backendToken]) {
+    input?.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            saveBackend?.click();
+        }
+    });
+}
 saveBackend?.addEventListener('click', async () => {
     try {
         const rawUrl = backendUrl?.value.trim() || '';
@@ -44,6 +58,7 @@ saveBackend?.addEventListener('click', async () => {
         await chrome.storage.local.set({assistantBackendUrl: rawUrl, assistantBackendToken: token});
         backendSettingsStatus!.textContent = `Saved: ${rawUrl || 'http://127.0.0.1:8000'}`;
         backendSettingsStatus!.hidden = false;
+        checkPopupHealth();
     } catch (error) {
         backendSettingsStatus!.textContent = error.message;
         backendSettingsStatus!.hidden = false;

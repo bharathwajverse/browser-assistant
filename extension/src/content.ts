@@ -176,7 +176,10 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
             // Pointer capture retargets the eventual click to the root, so a
             // stationary badge press must open here rather than lose its click.
-            if (event.type === 'pointerup' && !dragState.moved && dragState.collapsedBadge) openPanel();
+            if (event.type === 'pointerup' && !dragState.moved && dragState.collapsedBadge) {
+                if (typeof lastResultSummary !== 'undefined') lastResultSummary = '';
+                openPanel();
+            }
             scheduleSurfaceTones();
         };
         root.addEventListener('pointerup', stopDragging);
@@ -281,8 +284,6 @@ function mountJournalCountdown(signal: AbortSignal) {
     let backendVersion = '';
     let isScanning = false;
     let extensionAlive = true; // false after extension reload invalidates context
-    let historyItems = [];
-    let isHistoryOpen = false;
     let customQuestionText = '';
     let scratchpadText = '';
     const automationPolicy = window.BrowserAssistantAutomationPolicy;
@@ -307,9 +308,10 @@ function mountJournalCountdown(signal: AbortSignal) {
     let panelToken = '';
     let floatingMinimal = false;
     const panelControlSelector = 'button,input,select,textarea,summary';
-    const panelControls = new WeakMap<Element, string>();
-    const panelDocumentId = crypto.randomUUID();
-    let panelControlId = 0;
+
+    function panelControlIdFor(control: Element, index: number) {
+        return control.getAttribute('data-panel-control') || control.id || `ctrl:${control.tagName.toLowerCase()}:${index}`;
+    }
 
     function setDetachedPanel(token: string) {
         if (token && !panelToken) {
@@ -328,11 +330,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         const copy = root.cloneNode(true) as HTMLElement;
         const copies = copy.querySelectorAll(panelControlSelector);
         root.querySelectorAll<HTMLElement>(panelControlSelector).forEach((control, index) => {
-            let id = panelControls.get(control);
-            if (!id) {
-                id = panelDocumentId + ':' + ++panelControlId;
-                panelControls.set(control, id);
-            }
+            const id = panelControlIdFor(control, index);
             const clone = copies[index];
             clone.setAttribute('data-panel-control', id);
             if (control instanceof HTMLTextAreaElement) clone.textContent = control.value;
@@ -343,11 +341,24 @@ function mountJournalCountdown(signal: AbortSignal) {
                 });
             }
         });
+        const originalDetails = root.querySelectorAll('details');
+        copy.querySelectorAll('details').forEach((clone, index) => {
+            clone.toggleAttribute('open', Boolean(originalDetails[index]?.open));
+        });
         return {ok: true, html: copy.innerHTML, countdown: journalCountdown?.getCountdownLabel() || '', notice: automationNotice};
     }
 
     function panelAction(request: AssistantMessage) {
         if (request.operation === 'vision') {void visionScan(); return {ok: true};}
+        if (request.operation === 'ask') {
+            if (typeof request.value === 'string') {
+                customQuestionText = request.value;
+                const input = document.getElementById('assistant-question-input') as HTMLInputElement | null;
+                if (input) input.value = request.value;
+            }
+            void askQuestion();
+            return {ok: true};
+        }
         if (request.operation === 'automation') {
             toggleDirectAutomation();
             return {ok: true};
@@ -365,11 +376,15 @@ function mountJournalCountdown(signal: AbortSignal) {
             return {ok: true};
         }
         const control = [...root.querySelectorAll<HTMLElement>(panelControlSelector)]
-            .find(element => panelControls.get(element) === request.panelControl);
+            .find((element, index) => panelControlIdFor(element, index) === request.panelControl);
         if (!control || control.closest('[hidden]') || control.matches(':disabled')) {
             return {error: 'The panel changed. Try the control again.'};
         }
         if (request.operation === 'click' && control.matches('button,summary')) {
+            if (control.id === 'assistant-export-question-btn') {
+                const content = exportQuestionDiagnostic(true);
+                return content ? {ok: true, download: {filename: 'question-controls.txt', content}} : {ok: true};
+            }
             control.click();
         } else if (request.operation === 'value' && typeof request.value === 'string' && request.value.length <= 20000
             && (control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement || control instanceof HTMLInputElement)) {
@@ -467,6 +482,10 @@ function mountJournalCountdown(signal: AbortSignal) {
     document.addEventListener('assistant-journal-ready', () => {
         if (!window.BrowserAssistantJournal?.matches()) return;
         selectedTab = 'qa';
+        if (typeof isCollapsed !== 'undefined' && !isCollapsed && !isHidden) {
+            if (typeof render === 'function') render();
+            return;
+        }
         openPanel('journal-ready');
     }, {signal:lifecycle.signal});
 
@@ -576,6 +595,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (context.mode !== 'FULL' || context.target.id !== automation.targetId) return null;
             if (context.target.id === 'ccbp-learning-practice' && getAutomationAdapter(context)?.isWaitingForInstructor?.(document)) {
                 deadline = null;
+                automation.waitingForInstructor = true;
                 automation.state = 'WAITING_FOR_INSTRUCTOR'; updateAutomationUI();
                 await new Promise(resolve => setTimeout(resolve, 250));
                 continue;
@@ -600,9 +620,11 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (navigated && automation.running) {
             const context = getAutomationContext();
             const instructorOpenedQuiz = automation.targetId === 'ccbp-learning-practice'
-                && automation.state === 'WAITING_FOR_INSTRUCTOR' && isClassQuizRoute(window.location.pathname);
+                && (automation.state === 'WAITING_FOR_INSTRUCTOR' || Boolean(automation.waitingForInstructor))
+                && isClassQuizRoute(window.location.pathname);
             if ((automation.pendingNavigation || instructorOpenedQuiz) && context.mode === 'FULL' && context.target.id === automation.targetId) {
                 automation.pendingNavigation = false;
+                if (instructorOpenedQuiz) automation.waitingForInstructor = false;
                 updateAutomationUI();
                 return;
             }
@@ -794,6 +816,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         automation.running = false;
         automation.paused = false;
         automation.pendingNavigation = false;
+        automation.waitingForInstructor = false;
         automation.singleQuestion = false;
         automation.selectOnly = false;
         automation.state = reason;
@@ -833,7 +856,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 if (settledSince === null) settledSince = Date.now();
                 if (Date.now() - settledSince >= 150) return fresh;
             } else settledSince = null;
-            await new Promise(resolve => setTimeout(resolve, 50));
+            await new Promise(resolve => setTimeout(resolve, 100));
         }
         return null;
     }
@@ -916,7 +939,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             const next = getAuthorizedQuestion(context);
             if (next && next.signature !== previousSignature
                 && (previousSignature !== null || !adapter?.getSubmittedAdvance?.(document))) return 'next';
-            await new Promise(resolve => setTimeout(resolve, 100));
+            await new Promise(resolve => setTimeout(resolve, 150));
         }
         return false;
     }
@@ -965,7 +988,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (nextQuestion && nextQuestion.signature !== previousSignature) return 'next';
             const advance = adapter.getAdvance?.(document);
             if (advance) return { advance, context };
-            await new Promise(resolve => setTimeout(resolve, 100));
+            await new Promise(resolve => setTimeout(resolve, 150));
         }
         return false;
     }
@@ -1475,7 +1498,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     return true;
                 }
             }
-            await new Promise(resolve => setTimeout(resolve, 250));
+            await new Promise(resolve => setTimeout(resolve, 300));
         }
         return false;
     }
@@ -1617,23 +1640,33 @@ function mountJournalCountdown(signal: AbortSignal) {
     async function startPracticeAutomation() {
         const singleQuestion = typeof automation !== 'undefined' && Boolean(automation.singleQuestion);
         const selectOnly = typeof automation !== 'undefined' && Boolean(automation.selectOnly);
+        const resetSingleFlags = () => {
+            if (typeof automation !== 'undefined') {
+                automation.singleQuestion = false;
+                automation.selectOnly = false;
+            }
+        };
         if (window.BrowserAssistantJournal?.matches()) {
             if (selectOnly) {
+                resetSingleFlags();
                 automation.state = 'PAUSED';
                 automation.error = 'Journal automation submits when ready. Use Alt + A or Alt + Shift + J on journal pages.';
                 updateAutomationUI();
                 if (typeof showAutomationNotice === 'function') showAutomationNotice(automation.error);
                 return;
             }
+            resetSingleFlags();
             await window.BrowserAssistantJournal.start(); updateAutomationUI(); return;
         }
         if (window.location.origin === 'https://learning.ccbp.in' && window.location.pathname === '/') {
+            resetSingleFlags();
             automation.state = 'OPEN_PRACTICE';
             automation.error = 'Open a practice or quiz question first. Mentor feedback on the Home page is not a quiz.';
             updateAutomationUI();
             return;
         }
         if (typeof isPortalLoginPage === 'function' && isPortalLoginPage()) {
+            resetSingleFlags();
             automation.state = 'PAUSED';
             automation.error = 'Sign in on the portal first, then click Start automation.';
             updateAutomationUI();
@@ -1644,6 +1677,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         // Do not enter the batch's return phase before solving this question.
         if (window.location.pathname.replace(/\/$/, '') === '/problems-set') {
             if (singleQuestion) {
+                resetSingleFlags();
                 automation.state = 'OPEN_PRACTICE';
                 automation.error = 'Open a coding question first before using single-question shortcuts.';
                 updateAutomationUI();
@@ -1655,6 +1689,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         const initialContext = getAutomationContext();
         const adapter = getAutomationAdapter(initialContext);
         if (initialContext.mode !== 'FULL' || !adapter) {
+            resetSingleFlags();
             automation.state = 'UNAUTHORIZED';
             automation.error = 'This origin or page is not authorized.';
             updateAutomationUI();
@@ -1672,6 +1707,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (!singleQuestion && !waitingForInstructor && !getAuthorizedQuestion(initialContext)) {
             const startPractice = adapter.getStartPractice?.(document);
             if (startPractice && automationPolicy.canExecute('navigate', initialContext)) {
+                resetSingleFlags();
                 automation.state = 'STARTING_PRACTICE';
                 automation.targetId = initialContext.target.id;
                 updateAutomationUI();
@@ -2142,7 +2178,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         );
         if (!response) throw new Error('Local server did not respond');
         if (response.error) {
-            if (response.error.startsWith('Local server is offline')) setServerStatus(false);
+            if (/^(?:Local server|Backend) is offline|timed out/i.test(response.error)) setServerStatus(false);
             throw new Error(response.error);
         }
         if (path !== '/health' && response.status) setServerStatus(true);
@@ -2170,20 +2206,16 @@ function mountJournalCountdown(signal: AbortSignal) {
             const response = await chrome.runtime.sendMessage({action: 'history:open'});
             if (!response?.ok) throw new Error(response?.error || 'Could not open saved history.');
         } catch (error) {
-            renderHistoryError(error.message);
-        }
-    }
-
-    async function clearHistory() {
-        const button = document.getElementById('assistant-clear-history-btn') as HTMLButtonElement;
-        if (button) { button.disabled = true; button.textContent = 'Clearing…'; }
-        try {
-            const response = await apiRequest('/history', 'DELETE');
-            if (!response.ok) throw new Error('Could not clear history');
-            historyItems = [];
-            renderHistory();
-        } catch (error) {
-            renderHistoryError(error.message);
+            const msg = error?.message || 'Could not open saved history.';
+            if (document.getElementById('assistant-results')) {
+                showError(`History Error: ${msg}`);
+            } else {
+                if (selectedTab === 'qa') {
+                    automation.error = msg;
+                    updateAutomationUI();
+                }
+                showAutomationNotice(`History Error: ${msg}`);
+            }
         }
     }
 
@@ -2233,8 +2265,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             return selectedText.substring(0, textLimit);
         }
 
-        // Priority 1: Try to find the main content area
-        const contentSelectors = [
+        // Priority 1: Try to find the main content area without duplicating nested wrappers
+        const specificSelectors = [
             // Common question/problem containers
             '[class*="question"]',
             '[class*="problem"]',
@@ -2254,6 +2286,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             '[class*="CodeMirror"]',
             '[class*="monaco"]',
             '[class*="ace_editor"]',
+        ];
+        const fallbackSelectors = [
             // Common content wrappers
             'main',
             'article',
@@ -2264,25 +2298,35 @@ function mountJournalCountdown(signal: AbortSignal) {
             '[class*="assessment"]',
         ];
 
-        let smartText = '';
-        const seen = new Set();
-
-        for (const selector of contentSelectors) {
-            try {
-                const elements = document.querySelectorAll(selector);
-                elements.forEach(el => {
-                    // Skip our own assistant UI
-                    if (el.closest('#assistant-root')) return;
-                    const text = (el as HTMLElement).innerText?.trim();
-                    if (text && text.length > 20 && !seen.has(text)) {
-                        seen.add(text);
-                        smartText += text + '\n\n';
-                    }
-                });
-            } catch (e) {
-                // Selector might be invalid, skip
+        const collect = (selectors: string[]) => {
+            const entries: Array<{el: Element; text: string}> = [];
+            const seenTexts = new Set<string>();
+            for (const selector of selectors) {
+                try {
+                    const elements = document.querySelectorAll(selector);
+                    elements.forEach(el => {
+                        if (el.closest('#assistant-root')) return;
+                        if (entries.some(entry => entry.el === el || entry.el.contains(el))) return;
+                        const text = ((el as HTMLElement).innerText ?? el.textContent ?? '').trim();
+                        if (!text || text.length <= 20 || seenTexts.has(text)) return;
+                        for (let i = entries.length - 1; i >= 0; i--) {
+                            if (el.contains(entries[i].el)) {
+                                seenTexts.delete(entries[i].text);
+                                entries.splice(i, 1);
+                            }
+                        }
+                        seenTexts.add(text);
+                        entries.push({el, text});
+                    });
+                } catch (e) {
+                    // Selector might be invalid, skip
+                }
             }
-        }
+            return entries.map(entry => entry.text).join('\n\n');
+        };
+
+        let smartText = collect(specificSelectors);
+        if (smartText.length <= 100) smartText = collect(fallbackSelectors);
 
         // If smart extraction got meaningful content, use it
         if (smartText.length > 100) {
@@ -2334,18 +2378,39 @@ function mountJournalCountdown(signal: AbortSignal) {
         const ignored = 'script,style,noscript,template,nav,footer,header,[aria-hidden="true"],[hidden],[data-private],#assistant-root,input,textarea,select';
         const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
         const chunks: string[] = [];
+        const visibleCache = new Map<Element, boolean>();
+        const isElementVisible = (element: Element): boolean => {
+            const chain: Element[] = [];
+            let current: Element | null = element;
+            let result = true;
+            while (current && current !== source.parentElement) {
+                const cached = visibleCache.get(current);
+                if (cached !== undefined) { result = cached; break; }
+                chain.push(current);
+                const style = getComputedStyle(current);
+                if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'
+                    || Number(style.opacity) === 0) {
+                    result = false;
+                    break;
+                }
+                current = current.parentElement;
+            }
+            for (let i = chain.length - 1; i >= 0; i--) {
+                visibleCache.set(chain[i], result || (i < chain.length - 1 && visibleCache.get(chain[i + 1]) === false ? false : false));
+            }
+            if (result) {
+                for (const node of chain) visibleCache.set(node, true);
+            } else if (chain.length) {
+                visibleCache.set(chain[chain.length - 1], false);
+            }
+            return result;
+        };
         let total = 0;
         while (walker.nextNode() && total < 60000) {
             const node = walker.currentNode;
             const parent = node.parentElement;
             if (!parent || parent.closest(ignored)) continue;
-            let visible = true;
-            for (let element: Element | null = parent; element && element !== source.parentElement; element = element.parentElement) {
-                const style = getComputedStyle(element);
-                if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'
-                    || Number(style.opacity) === 0) { visible = false; break; }
-            }
-            if (!visible) continue;
+            if (!isElementVisible(parent)) continue;
             const raw = node.textContent || '';
             const value = parent.closest('pre,code') ? raw : raw.replace(/\s+/g, ' ');
             if (!value.trim()) continue;
@@ -2443,7 +2508,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         finishDirectRun(status);
     }
 
-    function toggleDirectAutomation() {
+    function toggleDirectAutomation(fromButton = false) {
         if (directRunStarting) return;
         const journal = window.BrowserAssistantJournal;
         if (journal?.matches() && journal.getState().running) {
@@ -2470,7 +2535,17 @@ function mountJournalCountdown(signal: AbortSignal) {
             : waitingForInstructor ? 'Quiz'
             : question || startPractice ? (/quiz/i.test(location.pathname) ? 'Quiz' : 'MCQ')
             : null;
-        if (!type) { showAutomationNotice('Automation is unavailable on this page.'); return; }
+        if (!type) {
+            if (fromButton) {
+                void startPracticeAutomation().catch(error => {
+                    automation.error = error?.message || 'Automation could not start.';
+                    stopAutomation('ERROR');
+                });
+                return;
+            }
+            showAutomationNotice('Automation is unavailable on this page.');
+            return;
+        }
         const progress = document.querySelector('[data-practice-quiz] #progress')?.textContent;
         const total = type === 'Journal' || type === 'Coding' ? 1 : Number(progress?.match(/\bof\s+(\d+)/i)?.[1]) || null;
         directRun = {id: crypto.randomUUID(), type, url: location.origin + location.pathname,
@@ -2645,12 +2720,47 @@ function mountJournalCountdown(signal: AbortSignal) {
     }, {capture:true,signal:lifecycle.signal});
 
     // ── Vision scan ───────────────────────────────────────────────────────────
+    async function compressCapturedScreenshot(dataUrl: string, maxDimension = 1440, preferJpeg = false): Promise<string> {
+        if (!dataUrl?.startsWith('data:image/') || typeof Image !== 'function' || typeof document?.createElement !== 'function') {
+            return dataUrl;
+        }
+        try {
+            const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+                const picture = new Image();
+                const timer = window.setTimeout(() => { picture.src = ''; reject(new Error('timeout')); }, 2500);
+                picture.onload = () => { window.clearTimeout(timer); resolve(picture); };
+                picture.onerror = () => { window.clearTimeout(timer); reject(new Error('decode')); };
+                picture.src = dataUrl;
+            });
+            const longest = Math.max(img.naturalWidth || 0, img.naturalHeight || 0);
+            if (!longest || (longest <= maxDimension && (!preferJpeg || dataUrl.length <= 350_000))) {
+                return dataUrl;
+            }
+            const scale = Math.min(1, maxDimension / longest);
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return dataUrl;
+            if (preferJpeg) {
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const compressed = preferJpeg ? canvas.toDataURL('image/jpeg', 0.85) : canvas.toDataURL('image/png');
+            return compressed.length < dataUrl.length ? compressed : dataUrl;
+        } catch {
+            return dataUrl;
+        }
+    }
+
     async function captureFullPageScreenshots(requestUrl: string): Promise<string[]> {
         if (typeof window?.scrollTo !== 'function' || !document?.documentElement) {
-            if (!panelToken) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            if (!panelToken && typeof requestAnimationFrame === 'function') await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const single = await safeSendMessage({ action: "captureVisibleTab", url: requestUrl });
             if (!single?.dataUrl || single.error) throw new Error(single?.error || 'Screenshot capture failed');
-            return [single.dataUrl];
+            const encoded = typeof compressCapturedScreenshot === 'function' ? await compressCapturedScreenshot(single.dataUrl, 1280, true) : single.dataUrl;
+            return [encoded];
         }
         const docEl = document.scrollingElement || document.documentElement;
         const winH = window.innerHeight || docEl.clientHeight || 800;
@@ -2710,8 +2820,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 } else {
                     window.scrollTo({ top: y, left: origWinX, behavior: 'instant' as ScrollBehavior });
                 }
-                await new Promise(resolve => setTimeout(resolve, i === 0 ? 120 : 540));
-                if (!panelToken) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                await new Promise(resolve => setTimeout(resolve, i === 0 ? 50 : 180));
+                if (!panelToken && typeof requestAnimationFrame === 'function') await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
                 if (uniqueTargets.length > 1) {
                     setLoading(`Scanning page top to bottom (${i + 1}/${uniqueTargets.length})…`);
                 }
@@ -2724,7 +2834,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 }
                 if (!seenData.has(response.dataUrl)) {
                     seenData.add(response.dataUrl);
-                    captures.push(response.dataUrl);
+                    const encoded = typeof compressCapturedScreenshot === 'function' ? await compressCapturedScreenshot(response.dataUrl, 1280, true) : response.dataUrl;
+                    captures.push(encoded);
                 }
             }
         } finally {
@@ -2765,7 +2876,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 if (!panelToken) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
                 const response = await safeSendMessage({ action: "captureVisibleTab", url: context.url });
                 if (!response?.dataUrl || response.error) throw new Error(response?.error || 'Screenshot capture failed');
-                images = [response.dataUrl];
+                const encoded = typeof compressCapturedScreenshot === 'function' ? await compressCapturedScreenshot(response.dataUrl, 1440, false) : response.dataUrl;
+                images = [encoded];
             }
             root.style.visibility = panelVisibility;
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = countdownVisibility;
@@ -2790,7 +2902,6 @@ function mountJournalCountdown(signal: AbortSignal) {
                 language: context.question ? undefined : requestedLanguage,
                 verify_answer: !generalScan,
                 require_answer_agreement: context.question?.selectionType === 'single' || context.question?.selectionType === 'multiple' || context.question?.type === 'short-answer',
-                allow_overview: !context.question && practiceType === 'auto' && !requestedLanguage,
                 general_scan: generalScan,
             });
 
@@ -2980,7 +3091,6 @@ function mountJournalCountdown(signal: AbortSignal) {
                     verify_answer: Boolean(question) || (practiceType !== 'code' && !generalScan),
                     require_answer_agreement: question?.selectionType === 'single' || question?.selectionType === 'multiple' || question?.type === 'short-answer',
                     review_before_submit: !question && practiceType === 'code',
-                    allow_overview: generalScan,
                     general_scan: generalScan,
                 });
             }
@@ -3037,17 +3147,31 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     async function askQuestion() {
         if (isScanning) return;
-        const question = (document.getElementById('assistant-question-input') as HTMLInputElement | null)?.value.trim() || customQuestionText.trim();
+        const input = document.getElementById('assistant-question-input') as HTMLInputElement | null;
+        const question = input?.value.trim() || customQuestionText.trim();
         if (!question) { showError('Enter a question first.'); return; }
+        if (input && typeof customQuestionText === 'string') customQuestionText = input.value;
         isScanning = true;
         setLoading('Answering question…');
         updateScanControls();
         try {
             const response = await apiRequest('/ask', 'POST', {question});
             if (!response.ok) throw new Error(typeof response.data?.detail === 'string' ? response.data.detail : response.data?.detail?.message || 'Question request failed.');
-            if (customQuestionText.trim() !== question) return;
-            const container = document.getElementById('assistant-results');
-            if (!container) return;
+            let container = document.getElementById('assistant-results');
+            if (!container && typeof selectedTab !== 'undefined' && selectedTab === 'qa' && typeof render === 'function') {
+                selectedTab = typeof selectedMode !== 'undefined' ? selectedMode : 'auto';
+                if (typeof isCollapsed !== 'undefined') isCollapsed = false;
+                render();
+                container = document.getElementById('assistant-results');
+            }
+            if (!container) {
+                if (typeof showAutomationNotice === 'function') showAutomationNotice(response.data.answer);
+                if (typeof lastResultSummary !== 'undefined') {
+                    lastResultSummary = 'OK';
+                    if (typeof render === 'function') render();
+                }
+                return;
+            }
             container.replaceChildren();
             const card = document.createElement('div');
             card.className = 'assistant-answer';
@@ -3100,92 +3224,10 @@ function mountJournalCountdown(signal: AbortSignal) {
             c.appendChild(errorDiv);
         } else {
             lastResultSummary = "ERR";
+            if (!isMinimalMode && selectedTab === 'qa' && typeof showAutomationNotice === 'function') {
+                showAutomationNotice(msg);
+            }
             render();
-        }
-    }
-
-    function renderHistoryLoading() {
-        const container = document.getElementById('assistant-results');
-        if (container) {
-            container.innerHTML = '<div class="assistant-loading"><div class="assistant-spinner"></div>Loading scan history…</div>';
-        }
-    }
-
-    function renderHistoryError(message) {
-        const container = document.getElementById('assistant-results');
-        if (!container) return;
-        container.innerHTML = '';
-        const error = document.createElement('div');
-        error.className = 'assistant-error';
-        error.textContent = `History Error: ${message}`;
-        const retry = document.createElement('button');
-        retry.className = 'assistant-history-btn';
-        retry.textContent = 'Retry history';
-        retry.onclick = openHistory;
-        container.append(error, retry);
-    }
-
-    function renderHistory() {
-        const container = document.getElementById('assistant-results');
-        if (!container || !isHistoryOpen) return;
-        container.innerHTML = '';
-
-        const header = document.createElement('div');
-        header.className = 'assistant-history-header';
-        const title = document.createElement('strong');
-        title.textContent = 'Recent scans';
-        const actions = document.createElement('div');
-        const back = document.createElement('button');
-        back.className = 'assistant-history-action';
-        back.textContent = 'Back';
-        back.onclick = () => { isHistoryOpen = false; render(); };
-        actions.appendChild(back);
-        if (historyItems.length) {
-            const clear = document.createElement('button');
-            clear.className = 'assistant-history-action danger';
-            clear.id = 'assistant-clear-history-btn';
-            clear.textContent = 'Clear';
-            clear.onclick = clearHistory;
-            actions.appendChild(clear);
-        }
-        header.append(title, actions);
-        container.appendChild(header);
-
-        if (!historyItems.length) {
-            const empty = document.createElement('div');
-            empty.className = 'assistant-placeholder';
-            empty.textContent = 'No saved scans yet. Run Text Scan or Vision Scan to build your history.';
-            container.appendChild(empty);
-            return;
-        }
-
-        for (const item of historyItems) {
-            const card = document.createElement('button');
-            card.className = 'assistant-history-item';
-            card.type = 'button';
-            let answer = 'Saved result';
-            try {
-                const parsed = JSON.parse(item.results);
-                answer = parsed?.[0]?.answer || parsed?.[0]?.title || answer;
-            } catch { /* The server validates saved results; retain a safe fallback. */ }
-            const when = new Date(item.created_at);
-            const timestamp = Number.isNaN(when.getTime()) ? 'Saved scan' : when.toLocaleString();
-            card.innerHTML = `<span class="assistant-history-type">${escapeHtml(item.scan_type || 'scan')}</span><span class="assistant-history-answer">${escapeHtml(answer)}</span><span class="assistant-history-time">${escapeHtml(timestamp)}</span>`;
-            card.onclick = () => showHistoryItem(item);
-            container.appendChild(card);
-        }
-    }
-
-    function showHistoryItem(item) {
-        try {
-            const results = JSON.parse(item.results);
-            if (!Array.isArray(results) || !results.length) throw new Error('Saved result is invalid');
-            isHistoryOpen = false;
-            isCollapsed = false;
-            render();
-            renderFullResults(document.getElementById('assistant-results'), results, `${item.provider} · history`);
-        } catch (error) {
-            renderHistoryError('This saved result could not be opened.');
         }
     }
 
@@ -3237,7 +3279,6 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     function selectTab(tab) {
         selectedTab = tab;
-        isHistoryOpen = false;
         if (tab !== 'qa') selectedMode = tab;
         render();
     }
@@ -3254,7 +3295,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 if (nextIndex === null) return;
                 event.preventDefault();
                 tabs[nextIndex].click();
-                requestAnimationFrame(() => root.querySelectorAll<HTMLElement>('[role="tab"]')[nextIndex]?.focus());
+                root.querySelectorAll<HTMLElement>('[role="tab"]')[nextIndex]?.focus();
             });
         });
     }
@@ -3346,13 +3387,15 @@ function mountJournalCountdown(signal: AbortSignal) {
         return null;
     }
 
-    function exportQuestionDiagnostic() {
+    function exportQuestionDiagnostic(returnData = false) {
         const html = buildQuestionDiagnostic(document);
-        if (!html) { automation.error = 'Open the drag-and-drop question before exporting details.'; updateAutomationUI(); return; }
+        if (!html) { automation.error = 'Open the drag-and-drop question before exporting details.'; updateAutomationUI(); return null; }
+        if (returnData) return html;
         const url = URL.createObjectURL(new Blob([html], { type: 'text/plain' }));
         const link = document.createElement('a');
         link.href = url; link.download = 'question-controls.txt'; link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return html;
     }
 
     // ── Render ────────────────────────────────────────────────────────────────
@@ -3404,9 +3447,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                             <button class="mode-btn ${selectedTab === 'code' ? 'active' : ''}" id="mode-code" type="button" role="tab" aria-selected="${selectedTab === 'code'}" aria-controls="assistant-scan-panel" tabindex="${selectedTab === 'code' ? '0' : '-1'}">CODE</button>
                             <button class="mode-btn qa-tab ${selectedTab === 'qa' ? 'active' : ''}" id="mode-qa" type="button" role="tab" aria-label="QA Control" aria-selected="${selectedTab === 'qa'}" aria-controls="assistant-qa-panel" tabindex="${selectedTab === 'qa' ? '0' : '-1'}">QA CONTROL</button>
                         </div>
-                        ${isHistoryOpen
-                            ? '<div class="assistant-body" id="assistant-results" aria-live="polite"></div>'
-                            : selectedTab === 'qa' ? qaControlMarkup() : scanPanelMarkup()}
+                        ${selectedTab === 'qa' ? qaControlMarkup() : scanPanelMarkup()}
                     </div>
                 </div>
             `;
@@ -3432,10 +3473,10 @@ function mountJournalCountdown(signal: AbortSignal) {
                     void askQuestion();
                 }
             });
-            document.getElementById('assistant-auto-start-btn')?.addEventListener('click', startPracticeAutomation);
+            document.getElementById('assistant-auto-start-btn')?.addEventListener('click', () => toggleDirectAutomation(true));
             document.getElementById('assistant-auto-answer-submit-btn')?.addEventListener('click', () => runSingleQuestionAutomation(true));
             document.getElementById('assistant-auto-select-only-btn')?.addEventListener('click', () => runSingleQuestionAutomation(false));
-            document.getElementById('assistant-export-question-btn')?.addEventListener('click', exportQuestionDiagnostic);
+            document.getElementById('assistant-export-question-btn')?.addEventListener('click', () => exportQuestionDiagnostic());
             document.getElementById('assistant-auto-pause-btn')?.addEventListener('click', pauseOrResumeAutomation);
             document.getElementById('assistant-auto-stop-btn')?.addEventListener('click', () => stopAutomation());
             updateAutomationUI();
@@ -3454,7 +3495,6 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     // ── Display results ───────────────────────────────────────────────────────
     function displayResults(results, provider) {
-        isHistoryOpen = false;
         // A scan may be launched with a keyboard shortcut while QA Control is
         // visible. Show that result in the active scan surface without touching
         // the separate automation state.
@@ -3536,13 +3576,13 @@ function mountJournalCountdown(signal: AbortSignal) {
                 item.className = 'assistant-answer assistant-theory-container';
                 const reasoningHtml = res.reasoning
                     ? `<details class="assistant-reasoning" style="margin-top:8px;">
-                         <summary>Show reasoning</summary>
+                         <summary data-panel-control="reasoning-${index}">Show reasoning</summary>
                          <div class="assistant-reasoning-text">${escapeHtml(res.reasoning)}</div>
                        </details>`
                     : '';
                 item.innerHTML = `
                     <div class="assistant-question-text" style="font-weight:600; margin-bottom:6px;">${escapeHtml(res.question || res.title || 'Theory Question')}</div>
-                    <div class="assistant-theory-text" style="line-height:1.6; font-size:12.5px; color:#202124; white-space:pre-wrap;">${escapeHtml(res.answer || res.text || '')}</div>
+                    <div class="assistant-theory-text" style="line-height:1.6; font-size:12.5px; white-space:pre-wrap;">${escapeHtml(res.answer || res.text || '')}</div>
                     ${reasoningHtml}
                 `;
                 container.appendChild(item);
@@ -3550,8 +3590,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 const item = document.createElement('div');
                 item.className = 'assistant-answer';
                 item.innerHTML = `
-                    <div class="assistant-question-text">${escapeHtml(res.title || 'Visible instructions')}</div>
-                    <div class="assistant-reasoning-text">${escapeHtml(res.summary)}</div>
+                    <div class="assistant-question-text">${escapeHtml(res.title || 'General question')}</div>
+                    <div class="assistant-answer-text">${escapeHtml(res.answer || res.summary || '')}</div>
                 `;
                 container.appendChild(item);
             } else {
@@ -3561,7 +3601,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 // Show reasoning if available (collapsible)
                 const reasoningHtml = res.reasoning
                     ? `<details class="assistant-reasoning">
-                         <summary>Show reasoning</summary>
+                         <summary data-panel-control="reasoning-${index}">Show reasoning</summary>
                          <div class="assistant-reasoning-text">${escapeHtml(res.reasoning)}</div>
                        </details>`
                     : '';
@@ -3579,7 +3619,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     function escapeHtml(text) {
         const div = document.createElement('div');
         div.textContent = text;
-        return div.innerHTML;
+        return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
     function formatLanguageName(language) {

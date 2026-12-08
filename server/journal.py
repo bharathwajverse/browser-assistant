@@ -90,6 +90,17 @@ def subject_key(subject, catalog=None):
     return found[0]
 
 
+def _compact_module_summary(text: str, limit: int = 120) -> str:
+    """Return a concise module title/summary so complete_syllabus stays compact."""
+    cleaned = ' '.join(str(text).split())
+    if len(cleaned) <= limit:
+        return cleaned
+    sentence = re.split(r'[.;]', cleaned, maxsplit=1)[0].strip()
+    if 10 <= len(sentence) <= limit:
+        return sentence
+    return cleaned[:limit - 3].rstrip() + '...'
+
+
 def validate_sections(value):
     if not isinstance(value, dict) or set(value) != set(SECTIONS):
         raise ValueError('Exactly five journal sections are required.')
@@ -115,7 +126,7 @@ def register_journal(app, cloud, local=None):
             master_prompt = PROMPT_PATH.read_text(encoding='utf-8-sig')
         except (OSError, UnicodeError) as exc:
             raise HTTPException(503, 'The journal prompt could not be loaded. Nothing was generated.') from exc
-        messages = [
+        base_messages = [
             {'role': 'system', 'content': master_prompt + '\n\nPORTAL OUTPUT ADAPTER:\n'
                 'Apply the master prompt above to the complete supplied syllabus. This request '
                 'is for one portal journal: output ONLY the requested module_number, not every '
@@ -127,10 +138,11 @@ def register_journal(app, cloud, local=None):
             {'role': 'user', 'content': json.dumps({
                 'subject': request.subject, 'module_number': request.number,
                 'module_syllabus': module, 'personal_notes': request.notes,
-                'complete_syllabus': syllabus['modules'],
+                'complete_syllabus': {k: _compact_module_summary(v) for k, v in syllabus['modules'].items()},
             })},
         ]
-        for _ in range(3):
+        messages = list(base_messages)
+        for _ in range(4):
             try:
                 try:
                     raw = await cloud(messages, temperature=0.2)
@@ -145,22 +157,27 @@ def register_journal(app, cloud, local=None):
                          + '. Try again shortly and check the configured provider.'
                 ) from exc
             try:
-                raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip())
-                sections, count = validate_sections(json.loads(raw))
+                cleaned_raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip())
+                sections, count = validate_sections(json.loads(cleaned_raw))
                 return {'subject': request.subject, 'module': request.number,
                         'sections': sections, 'word_count': count,
                         'section_word_counts': {key: len(value.split()) for key, value in sections.items()}}
             except (ValueError, TypeError) as exc:
-                messages.extend([{'role': 'assistant', 'content': raw},
-                                 {'role': 'user', 'content': str(exc) + ' Regenerate the complete JSON.'}])
-        if 'raw' in locals():
-            try:
-                parsed = json.loads(re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip()))
-                if isinstance(parsed, dict) and all(k in parsed for k in SECTIONS):
-                    sections = {k: normalize_to_80_words(str(parsed[k])) for k in SECTIONS}
-                    return {'subject': request.subject, 'module': request.number,
-                            'sections': sections, 'word_count': 400,
-                            'section_word_counts': {key: 80 for key in sections}}
-            except Exception:
-                pass
+                feedback = str(exc)
+                try:
+                    parsed = json.loads(cleaned_raw)
+                    if isinstance(parsed, dict) and set(parsed) == set(SECTIONS):
+                        deltas = []
+                        for k in SECTIONS:
+                            wc = len(str(parsed[k]).split())
+                            if wc != 80:
+                                diff = 80 - wc
+                                deltas.append(f'{k}: {wc} words ({"add" if diff > 0 else "remove"} {abs(diff)} words)')
+                        if deltas:
+                            feedback = 'Adjust ONLY these sections to exactly 80 words while keeping the others unchanged: ' + '; '.join(deltas) + '.'
+                except (ValueError, TypeError):
+                    pass
+                messages = [*base_messages,
+                            {'role': 'assistant', 'content': raw},
+                            {'role': 'user', 'content': feedback + ' Regenerate the complete JSON.'}]
         raise HTTPException(502, 'Could not produce exactly 80 words in each section (400 total). Nothing was submitted.')

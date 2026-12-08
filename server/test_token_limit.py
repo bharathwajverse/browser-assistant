@@ -280,7 +280,7 @@ class TokenLimitTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(main,'get_groq_client',return_value=client),patch.object(main,'_groq_clients',[client]):
             await main.try_groq([],model='openai/gpt-oss-120b')
         self.assertNotIn('response_format',create.call_args.kwargs)
-        self.assertNotIn('reasoning_effort',create.call_args.kwargs)
+        self.assertEqual(create.call_args.kwargs['reasoning_effort'],main.GROQ_REASONING_EFFORT)
 
     async def test_reviewer_limit_uses_fresh_primary_review_without_losing_the_generated_code(self):
         provider=AsyncMock(side_effect=[RuntimeError('stopped at the output token limit'),'{"verdict":"pass","issues":[]}'])

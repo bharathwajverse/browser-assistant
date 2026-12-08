@@ -115,6 +115,7 @@ interface AssistantAutomationState {
     targetId?: string;
     batch?: AssistantBatch;
     pendingNavigation?: boolean;
+    waitingForInstructor?: boolean;
     codingQuestionText?: string;
     singleQuestion?: boolean;
     selectOnly?: boolean;

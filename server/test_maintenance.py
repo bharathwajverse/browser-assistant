@@ -46,7 +46,7 @@ class VisionBatchTests(unittest.IsolatedAsyncioTestCase):
              patch.object(main,'try_independent_code_review',AsyncMock(return_value='{"verdict":"pass","issues":[]}')):
             result=await main.solve_vision(main.VisionContent(image=image(0),images=[image(n) for n in range(1,5)],
                     url='https://example.test',practice_type='code'))
-        self.assertEqual(result['language'],'python');self.assertEqual(counts,[3,2,0])
+        self.assertEqual(result['language'],'python');self.assertEqual(counts,[3,2,1])
 
     async def test_overall_deadline_returns_504_without_a_partial_result(self):
         with patch.object(main,'_solve_vision',AsyncMock(side_effect=asyncio.TimeoutError)):
@@ -92,7 +92,7 @@ class VisionBatchTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(count=count):
                 result,calls = await self.solve(count)
                 self.assertEqual(json.loads(result['results'])[0]['answer'],'Option C: 13')
-                self.assertEqual([len(images) for images,_ in calls], [3,2,0,0] if count == 5 else [count,count])
+                self.assertEqual([len(images) for images,_ in calls], [3,2,1,1] if count == 5 else [count,count])
                 sent = [block['image_url']['url'] for images,_ in calls for block in images]
                 self.assertEqual(len(set(sent)),count)
                 self.assertTrue(all('ORIGINAL QUESTION AND OPTIONS' in text for _,text in calls))
@@ -101,7 +101,7 @@ class VisionBatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_failed_batch_is_retried_and_successful_batch_is_not_repeated(self):
         _,calls = await self.solve(5,'transient')
-        self.assertEqual([len(images) for images,_ in calls],[3,2,2,0,0])
+        self.assertEqual([len(images) for images,_ in calls],[3,2,2,1,1])
 
     async def test_partial_batch_failure_never_returns_an_answer(self):
         with self.assertRaises(HTTPException) as error:

@@ -1,9 +1,12 @@
 """Validate raster images and retain complete evidence across provider-sized batches."""
+import ast
+import asyncio
 import base64
 from fractions import Fraction
 from io import BytesIO
 import json
 import math
+import operator
 import re
 from collections import Counter
 from functools import lru_cache
@@ -30,7 +33,7 @@ class VisionRateLimitError(RuntimeError):
         self.retry_after = retry_after
 
 
-def compress_image_base64(encoded, max_dim=2400, quality=95):
+def compress_image_base64(encoded, max_dim=2400, quality=85):
     if encoded.startswith('data:'):
         match = re.fullmatch(r'data:image/(?:png|jpe?g|webp|gif|bmp|tiff);base64,(.+)', encoded, re.S | re.I)
         if not match:
@@ -70,9 +73,8 @@ def unique_image_blocks(compressed):
 
 
 async def collect_image_evidence(blocks, positions, question, model, complete, batch_size=3):
-    """Read each unique image once; failed batches never produce a partial answer."""
-    evidence = []
-    for offset in range(0, len(blocks), batch_size):
+    """Read each unique image once across parallel batches; failed batches never produce a partial answer."""
+    async def extract_batch(offset):
         batch = blocks[offset:offset + batch_size]
         ids = list(range(offset + 1, offset + len(batch) + 1))
         prompt = ('Read these images as evidence for the original question below. Do not solve yet. '
@@ -95,8 +97,7 @@ async def collect_image_evidence(blocks, positions, question, model, complete, b
                     raise ValueError('The evidence response did not include every image exactly once.')
                 if any('UNREADABLE' in entry['text'].upper() for entry in entries):
                     raise ValueError('An image is unreadable; no partial answer can be returned.')
-                evidence.extend(entries)
-                break
+                return entries
             except (ValueError, TypeError, AttributeError) as exc:
                 if attempt:
                     raise ValueError(f'Image batch {ids} failed validation: {exc}') from exc
@@ -107,7 +108,16 @@ async def collect_image_evidence(blocks, positions, question, model, complete, b
                 if getattr(exc, 'status_code', None) == 413:
                     raise
                 raise RuntimeError(f'Image batch {ids} could not be processed: {exc}') from exc
-        # Network retries belong to the provider wrapper; completed batches stay intact.
+        raise RuntimeError(f'Image batch {ids} could not be processed.')
+
+    batches = await asyncio.gather(
+        *(extract_batch(offset) for offset in range(0, len(blocks), batch_size)),
+        return_exceptions=True,
+    )
+    for batch_result in batches:
+        if isinstance(batch_result, BaseException):
+            raise batch_result
+    evidence = [entry for batch_entries in batches for entry in batch_entries]
     return json.dumps({'logical_image_positions': positions, 'images': evidence}, ensure_ascii=False)
 
 
@@ -598,8 +608,10 @@ def reading_response_constraints(text):
 
 
 def displayed_single_choices(text):
+    if multiple_choice_question(text) or ordering_question(text):
+        return {}
     question, separator, option_text = text.strip().rpartition('\nA.')
-    if not separator or not re.search(r'\n(?:Question format: )?Select one answer\.$', question, re.I):
+    if not separator or not question.strip():
         return {}
     return parse_labeled_choices(option_text)
 
@@ -774,6 +786,168 @@ def solve_linked_stack_choices(question):
         return None
     selected = {letter for letter, option in normalized_choices.items() if option in correct}
     return {'type': 'mcq', 'question': prompt, 'answer': _format_choice_set(choices, selected), 'reasoning': reasoning}
+
+
+def _safe_eval_arithmetic_expr(expr: str) -> Fraction | None:
+    """Evaluate a bounded pure-arithmetic expression via AST without eval()."""
+    cleaned = expr.strip().replace('−', '-').replace('×', '*').replace('÷', '/').replace('^', '**')
+    if not cleaned or len(cleaned) > 120:
+        return None
+    pct = re.fullmatch(rf'\s*({DECIMAL_VALUE})\s*%\s+of\s+({DECIMAL_VALUE})\s*', cleaned, re.I)
+    if pct:
+        try:
+            return (Fraction(pct[1]) / 100) * Fraction(pct[2])
+        except (ValueError, ZeroDivisionError):
+            return None
+    if not re.fullmatch(r'[0-9+\-*/%().\s]+', cleaned):
+        return None
+    try:
+        tree = ast.parse(cleaned, mode='eval')
+    except SyntaxError:
+        return None
+    nodes = list(ast.walk(tree))
+    if len(nodes) > 35:
+        return None
+    ops = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod,
+    }
+
+    def eval_node(node) -> Fraction | None:
+        if isinstance(node, ast.Expression):
+            return eval_node(node.body)
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            if isinstance(node.value, float) and not math.isfinite(node.value):
+                return None
+            if abs(node.value) > 10**12:
+                return None
+            return Fraction(str(node.value))
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            val = eval_node(node.operand)
+            if val is None:
+                return None
+            return val if isinstance(node.op, ast.UAdd) else -val
+        if isinstance(node, ast.BinOp):
+            left, right = eval_node(node.left), eval_node(node.right)
+            if left is None or right is None:
+                return None
+            if isinstance(node.op, ast.Pow):
+                if right.denominator != 1 or abs(int(right)) > 20:
+                    return None
+                return left ** int(right)
+            if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0:
+                return None
+            fn = ops.get(type(node.op))
+            if fn is None:
+                return None
+            if isinstance(node.op, (ast.FloorDiv, ast.Mod)) and (left.denominator != 1 or right.denominator != 1):
+                return None
+            return fn(left, right)
+        return None
+
+    try:
+        result = eval_node(tree)
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return None
+    if result is None or abs(result.numerator) > 10**18 or result.denominator > 10**12:
+        return None
+    return result
+
+
+def _format_exact_fraction(value: Fraction) -> str:
+    if value.denominator == 1:
+        return str(value.numerator)
+    den = value.denominator
+    while den % 2 == 0:
+        den //= 2
+    while den % 5 == 0:
+        den //= 5
+    if den == 1:
+        return format(float(value), '.10f').rstrip('0').rstrip('.')
+    return f'{value.numerator}/{value.denominator}'
+
+
+def solve_arithmetic_question(text: str):
+    """Deterministically solve unambiguous self-contained arithmetic MCQs and free-response prompts."""
+    if not text or re.search(r'\b(?:code|program|pseudocode|array|matrix|matrices|complexity|percentage of)\b', text, re.I):
+        return None
+    explicit_single = bool(re.search(r'\n(?:Question format: )?Select one answer\.', text, re.I))
+    choices = displayed_single_choices(text) if explicit_single else {}
+    question_part = ''
+    is_free = False
+    if choices:
+        question_part = re.split(r'\n(?:Question format: )?Select one answer\.', text.strip(), maxsplit=1, flags=re.I)[0]
+    elif free_response_question(text):
+        is_free = True
+        question_part = re.split(r'\n(?:Question format:|Free response:)', text.strip(), maxsplit=1, flags=re.I)[0]
+    if not choices and not is_free:
+        return None
+    stem = re.sub(r'^\d+\s*of\s*\d+\s*questions?\s*\d+\s*marks?\s*', '', question_part, flags=re.I).strip()
+    match = re.fullmatch(r'(?:what is|evaluate|calculate|compute|simplify|find(?: the value of)?)\s+(.+?)\s*[?.]?', stem, re.I)
+    if not match:
+        return None
+    value = _safe_eval_arithmetic_expr(match[1])
+    if value is None:
+        return None
+    formatted = _format_exact_fraction(value)
+    if is_free:
+        return {
+            'type': 'mcq',
+            'question': stem,
+            'answer': formatted,
+            'reasoning': f'Evaluating {match[1].strip()} deterministically gives {formatted}.',
+        }
+    matches = []
+    for letter, option in choices.items():
+        parsed = scalar_option_value(option)
+        if parsed is None or parsed[1]:
+            return None
+        if parsed[0] == value:
+            matches.append(f'Option {letter}: {option}')
+    if len(matches) != 1:
+        return None
+    return {
+        'type': 'mcq',
+        'question': stem,
+        'answer': matches[0],
+        'reasoning': f'Evaluating {match[1].strip()} deterministically gives {formatted}.',
+    }
+
+
+def solve_sentence_rearrangement_choice(text: str):
+    """Solve a single-choice sentence rearrangement MCQ when exactly one option uses all fragments."""
+    choices = displayed_single_choices(text)
+    if not choices:
+        return None
+    question_part = re.split(r'\n(?:Question format: )?Select one answer\.', text.strip(), maxsplit=1, flags=re.I)[0]
+    if question_part == text.strip():
+        question_part = text.strip().rpartition('\nA.')[0]
+    if '/' not in question_part or not re.search(r'\b(?:rearrange|reorder|unscramble)\b[^.\n?!]{0,100}\bsentences?\b', question_part, re.I):
+        return None
+    body = question_part
+    instruction = re.search(r'\b(?:rearrange|reorder|unscramble)\b[^.\n?!]{0,100}\bsentences?\b(?:\s+fragments?)?\s*[.?!:]?', body, re.I)
+    if instruction:
+        body = body[instruction.end():]
+    body = re.sub(r'^\s*(?:sentence fragments|fragments|words)\s*:\s*', '', body, flags=re.I)
+    fragments = tuple(' '.join(value.split()) for value in body.strip().split('/'))
+    word = r"[A-Za-z]+(?:['’\-][A-Za-z]+)*"
+    if (not 2 <= len(fragments) <= 24 or sum(len(value.split()) for value in fragments) > 100
+            or any(not re.fullmatch(word + r'(?: ' + word + r')*', value) for value in fragments)):
+        return None
+    matches = [f'Option {letter}: {option}' for letter, option in choices.items()
+               if sentence_rearrangement_value(option, fragments) is not None]
+    if len(matches) != 1:
+        return None
+    return {
+        'type': 'mcq',
+        'question': question_part.strip(),
+        'answer': matches[0],
+        'reasoning': 'Exactly one option arranges all supplied fragments without adding, omitting, or inflecting words.',
+    }
 
 
 def solve_row_parallel_choice(text):

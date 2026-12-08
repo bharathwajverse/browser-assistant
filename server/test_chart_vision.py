@@ -251,7 +251,7 @@ class ChartVisionTests(unittest.IsolatedAsyncioTestCase):
             result = await main.solve_vision(main.VisionContent(
                 image='data:image/jpeg;base64,chart', images=['data:image/jpeg;base64,legend'],
                 text=question, url='https://learning.ccbp.in/primitive-coding-review/practice/a/b', practice_type='mcq'))
-        self.assertEqual(json.loads(result['results'])[0]['answer'], 'B. Rs. 2,800')
+        self.assertEqual(json.loads(result['results'])[0]['answer'], 'Option B: Rs. 2,800')
         self.assertEqual(create.call_count, 2)
         self.assertIn('[cross-checked]', result['provider'])
         messages = create.call_args_list[0].kwargs['messages']

@@ -1,6 +1,6 @@
 {
   "name": "browser-assistant",
-  "version": "2.9.64",
+  "version": "2.9.65",
   "description": "Chrome extension and local Python backend for exploring webpage questions and coding exercises",
   "license": "MIT",
   "repository": {
@@ -45,7 +45,8 @@
     "server/practice_quiz.html",
     "server/requirements.lock.txt",
     "server/requirements.txt",
-    "server/vision_images.py"
+    "server/vision_images.py",
+    "server/kev_client.py"
   ],
   "scripts": {
     "build": "tsc --project tsconfig.json && node scripts/mark_workspace_build.cjs",

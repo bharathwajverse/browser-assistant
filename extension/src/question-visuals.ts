@@ -30,8 +30,7 @@
         const visuals = nodes(question);
         if (visuals.length > 5) throw new Error('Question has more than five illustrations; review them manually.');
         const before = fingerprint(question);
-        const images = [];
-        for (const node of visuals) {
+        const images = await Promise.all(visuals.map(async node => {
             let data = source(node);
             if (!data) throw new Error('Question illustration has not loaded. No answer was selected.');
             if (node.tagName.toLowerCase() === 'svg') data = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(data)}`;
@@ -55,17 +54,27 @@
             context.fillStyle='white';context.fillRect(0,0,canvas.width,canvas.height);
             context.drawImage(picture,0,0,canvas.width,canvas.height);
             // Keep chart labels and code crisp; the backend compresses once.
-            images.push(canvas.toDataURL('image/png'));
-        }
+            return canvas.toDataURL('image/png');
+        }));
         if (before !== fingerprint(question)) throw new Error('Question illustration changed while loading. Please restart.');
         return {images,fingerprint:before};
     }
+    let healthCache: {apiRequest: unknown; data: {vision_question_context?: boolean; vision_batching?: boolean}; at: number} | null = null;
     async function requireBackend(apiRequest, imageCount = 1) {
-        const health=await apiRequest('/health','GET');
-        if (!health?.ok || health.data?.vision_question_context !== true) {
-            throw new Error('Restart the Browser Assistant server to enable chart questions (build 2.6.50). No answer was selected.');
+        const now = Date.now();
+        let data = healthCache && healthCache.apiRequest === apiRequest && (now - healthCache.at) < 30000
+            && (imageCount <= 3 || healthCache.data.vision_batching === true)
+            ? healthCache.data : null;
+        if (!data) {
+            const health=await apiRequest('/health','GET');
+            if (!health?.ok || health.data?.vision_question_context !== true) {
+                healthCache = null;
+                throw new Error('Restart the Browser Assistant server to enable chart questions (build 2.6.50). No answer was selected.');
+            }
+            data = health.data;
+            healthCache = {apiRequest, data, at: now};
         }
-        if (imageCount > 3 && health.data.vision_batching !== true) {
+        if (imageCount > 3 && data.vision_batching !== true) {
             throw new Error('Update and restart the Browser Assistant backend to enable all five images. No partial image request was sent.');
         }
     }

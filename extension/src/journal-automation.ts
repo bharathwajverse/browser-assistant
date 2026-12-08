@@ -111,10 +111,10 @@ function browserAssistantJournal(global) {
     const panel = document.createElement('section');
     panel.id = 'assistant-journal';
     panel.dataset.build = journalBuild;
-    panel.innerHTML = '<strong>Reflective Journal</strong><p data-info></p><p data-countdown></p><textarea aria-label="Your class experience and feelings" placeholder="Your actual class experience / feelings (optional)" rows="3"></textarea><button type="button">Fill &amp; Submit Journal</button><p role="status" aria-live="polite"></p>';
+    panel.innerHTML = '<strong>Reflective Journal</strong><p data-info></p><p data-countdown></p><textarea data-panel-control="journal-notes" aria-label="Your class experience and feelings" placeholder="Your actual class experience / feelings (optional)" rows="3"></textarea><button type="button" data-panel-control="journal-submit">Fill &amp; Submit Journal</button><p role="status" aria-live="polite"></p>';
     document.body.appendChild(panel);
     const controls = document.createElement('div');
-    controls.innerHTML = '<label>Subject <select data-subject aria-label="Journal subject"><option value="">Detect from page</option><option>Backend Development Fundamentals</option><option>Computer Organization and Architecture</option><option>Advanced Data Structures</option><option>Linear Algebra Essentials</option><option>Fundamentals of Artificial Intelligence</option><option>Foundation of Data Science</option></select></label><label>Module / Journal <select data-number aria-label="Journal number"><option value="">Detect from page</option>' + Array.from({length:10},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join('') + '</select></label>';
+    controls.innerHTML = '<label>Subject <select data-subject data-panel-control="journal-subject" aria-label="Journal subject"><option value="">Detect from page</option><option>Backend Development Fundamentals</option><option>Computer Organization and Architecture</option><option>Advanced Data Structures</option><option>Linear Algebra Essentials</option><option>Fundamentals of Artificial Intelligence</option><option>Foundation of Data Science</option></select></label><label>Module / Journal <select data-number data-panel-control="journal-number" aria-label="Journal number"><option value="">Detect from page</option>' + Array.from({length:10},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join('') + '</select></label>';
     panel.insertBefore(controls, panel.querySelector('textarea'));
     const journalTextarea = panel.querySelector('textarea');
     if (journalTextarea) {
@@ -232,7 +232,11 @@ function browserAssistantJournal(global) {
         if (!running && !button.disabled) button.click();
     };
     document.addEventListener('keydown', shortcutListener, true);
+    let lastNotifiedState = '';
     function notify() {
+        const snapshot = JSON.stringify(controller.getState());
+        if (snapshot === lastNotifiedState) return;
+        lastNotifiedState = snapshot;
         document.dispatchEvent(new global.Event('assistant-journal-update'));
     }
     const controller = {
@@ -286,8 +290,11 @@ function browserAssistantJournal(global) {
             info = {subject, number};
             try { sessionStorage.setItem(storageKey, JSON.stringify(info)); } catch {}
         }
-        controls.hidden = Boolean(info);
-        panel.querySelector('[data-info]').textContent = info ? `${info.subject} · Module ${info.number} · 400 words (80 per section)` : 'Subject not detected yet. Select the subject and journal number below, or open Module Information.';
+        const nextHidden = Boolean(info);
+        if (controls.hidden !== nextHidden) controls.hidden = nextHidden;
+        const infoNode = panel.querySelector('[data-info]');
+        const infoText = info ? `${info.subject} · Module ${info.number} · 400 words (80 per section)` : 'Subject not detected yet. Select the subject and journal number below, or open Module Information.';
+        if (infoNode.textContent !== infoText) infoNode.textContent = infoText;
     }
     async function fillAndSubmit() {
         if (!draft || submitting || paused || starting) return;
@@ -439,6 +446,7 @@ function browserAssistantJournal(global) {
             button.click();
         }
     } catch { /* Opening the journal without auto-start remains available. */ }
+    lastNotifiedState = JSON.stringify(controller.getState());
     // Poll only the journal page; field discovery never changes platform restrictions.
     const timer = setInterval(() => {
         if (global.BrowserAssistantJournal?.current !== controller && global.BrowserAssistantJournal) {stopWatching(); return;}

@@ -687,6 +687,9 @@ body.detached-panel {
     resize: none;
 }
 .detached-panel .assistant-header { cursor: default; }
+body.detached-panel.detached-minimal #assistant-root .assistant-content { display: none; }
+body.detached-panel.detached-minimal #assistant-root .assistant-tab:not(.collapsed) { min-height: 0; }
+body.detached-panel.detached-minimal #assistant-root .assistant-header { padding-bottom: 0; }
 .detached-panel #assistant-journal {
     display: block;
     width: 100%;

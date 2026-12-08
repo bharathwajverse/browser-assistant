@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = ('manifest.json', 'background.js', 'editor-bridge.js', 'automation-policy.js',
              'detached-panel-background.js', 'detached-panel.html', 'detached-panel.js',
              'question-visuals.js', 'answer-requests.js', 'coding-automation.js', 'coding-batch.js', 'content.js', 'journal-automation.js', 'popup.html', 'popup.js', 'history.html', 'history.js', 'history.css', 'styles.css')
-BACKEND = ('server/main.py', 'server/study_tools.py', 'server/watchdog_server.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/local_security.py', 'server/vision_images.py', 'server/journal.py', 'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
+BACKEND = ('server/main.py', 'server/study_tools.py', 'server/watchdog_server.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/local_security.py', 'server/vision_images.py', 'server/kev_client.py', 'server/journal.py', 'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
            'server/.env.example', 'server/Dockerfile', 'server/.dockerignore',
            'docker-compose.yml', 'README.md', 'LICENSE', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md',
            'docs/SETUP.md', 'docs/API.md', 'docs/JOURNALS.md', 'docs/ARCHITECTURE.md', 'docs/AUDIT.md', 'docs/LAUNCH.md',
@@ -33,7 +33,7 @@ def release_files():
         'scripts/open_practice.cjs','scripts/test_open_practice.cjs','scripts/test_practice_safety.cjs',
         'Open practice.cmd','manage_server.ps1','server_controller.py','setup_autostart_and_hotkey.ps1','start_server.ps1','toggle_server.ps1','test_system.py',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',
-        'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
+        'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_keyboard_shortcuts.cjs', 'scripts/test_panel_tone.cjs', 'scripts/test_ui_controls_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
     return [('extension',extension),('backend',BACKEND),('source',source)]
 
 

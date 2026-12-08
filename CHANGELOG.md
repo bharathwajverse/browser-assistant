@@ -1,3 +1,9 @@
+# 2.9.65
+
+- Improve backend speed and accuracy by parallelizing primary solves and independent verification via `asyncio.gather`, short-circuiting deterministic arithmetic, matrix, ordering, ReLU/row-parallel, and sentence-rearrangement prompts before LLM calls, adding a bounded short-TTL in-memory response cache for identical `/solve`, `/solve-vision`, and `/ask` payloads, adding an optional `GROQ_FAST_MODEL` fast routing tier, bounding `reasoning_effort` (`low` default), and fixing `try_ollama` connect probes to fail fast instead of hanging 180s.
+- Add opt-in `server/kev_client.py` (`POST /v1/systemone` via `KEV_API_URL`, `KEV_API_KEY`, `KEV_MODEL`, `KEV_CONFIDENCE_THRESHOLD`; disabled by default when `KEV_API_URL` is unset) with clean fallback to Groq/Ollama, plus `qwen/qwen3.8-27b` verification priority, multi-image primary screenshot retention, parallel image batching, hardened `clean_json()`, unified `.env` config, and local metadata-only `request_telemetry`.
+- Harden every extension UI button, detached control, and shortcut (`data-panel-control` IDs, detached input/select focus preservation, quote escaping in `escapeHtml()`, `askQuestion()`, `openHistory()`, dark-mode `.assistant-theory-text`, offline status matching, `Alt+Shift+J`, `Ctrl+Shift+*`, `#assistant-auto-start-btn` history logging, and Playwright UI/button coverage).
+
 # 2.9.64
 
 - Let typed Ask questions use one bounded local Ollama attempt after cloud access or quota failure, only when local fallback is explicitly enabled. Preserve cooldown responses when it is disabled, and keep input, output and request retry limits.

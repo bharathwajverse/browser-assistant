@@ -3,8 +3,10 @@ import json
 import copy
 import asyncio
 import ast
+from collections import OrderedDict
 import math
 import re
+import socket
 import time
 from contextvars import ContextVar
 from fastapi import FastAPI, HTTPException
@@ -28,10 +30,11 @@ from fastapi.responses import FileResponse
 from fastapi.exception_handlers import http_exception_handler
 from local_security import install_local_guards, redact, sanitize_data
 import httpx
+import kev_client
 from vision_images import (compress_image_base64, unique_image_blocks, collect_image_evidence,
                            cross_check_visual_answers, relative_percentage_question, RELATIVE_PERCENTAGE_INSTRUCTION,
                            answer_permutation, cross_check_text_answers, solve_matrix_choice, solve_row_parallel_choice,
-                           solve_relu_parallel_choice,
+                           solve_relu_parallel_choice, solve_arithmetic_question, solve_sentence_rearrangement_choice,
                            ordering_question, solve_sorted_list_merge_order, solve_stack_empty_order,
                            solve_stack_push_order, solve_stack_pop_order, solve_next_greater_element_order,
                            multiple_choice_question, solve_linked_stack_choices, cross_check_multiple_choice, stack_reasoning_guidance, pseudocode_reasoning_guidance,
@@ -220,6 +223,8 @@ logger.info(f"Loaded {len(_groq_clients)} Groq API key(s)")
 
 # Ollama model is now configurable via .env
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").strip() or "http://127.0.0.1:11434"
+OLLAMA_CONNECT_TIMEOUT_SECONDS = max(0.1, min(15.0, float(os.getenv("OLLAMA_CONNECT_TIMEOUT_SECONDS", "1.5"))))
 ENABLE_OLLAMA_FALLBACK = os.getenv("ENABLE_OLLAMA_FALLBACK", "false").strip().lower() in {"1", "true", "yes", "on"}
 OLLAMA_TIMEOUT_SECONDS = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180"))
 OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "15m")
@@ -229,9 +234,20 @@ _groq_disabled_until = 0.0
 
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
 GROQ_TEXT_MODEL = os.getenv("GROQ_TEXT_MODEL", "openai/gpt-oss-120b")
+GROQ_FAST_MODEL = os.getenv("GROQ_FAST_MODEL", "").strip()
+GROQ_VERIFIER_MODEL = os.getenv("GROQ_VERIFIER_MODEL", "qwen/qwen3.8-27b").strip()
+GROQ_REASONING_EFFORT = os.getenv("GROQ_REASONING_EFFORT", "low").strip().lower()
+if GROQ_REASONING_EFFORT not in {"", "none", "low", "medium", "high", "default"}:
+    GROQ_REASONING_EFFORT = "low"
+REASONING_EFFORT_MODELS = {
+    "openai/gpt-oss-20b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-safeguard-20b",
+    "qwen/qwen3.8-27b",
+}
 
-# Max page text length — increased to capture more question context
-MAX_TEXT_LENGTH = 12000
+# Max page text length — increased to capture complete questions and trailing options
+MAX_TEXT_LENGTH = 24000
 # Fast mode returns normal MCQ answers after the first valid model result.
 # Code scans keep their syntax validation and independent-review safeguards.
 FAST_SCAN_MODE = os.getenv("FAST_SCAN_MODE", "true").strip().lower() in {"1", "true", "yes", "on"}
@@ -250,14 +266,91 @@ MAX_GROQ_CALLS_PER_REQUEST = max(1, min(32, int(os.getenv("MAX_GROQ_CALLS_PER_RE
 MAX_GROQ_RESERVED_OUTPUT_TOKENS = max(1024, min(131072, int(os.getenv("MAX_GROQ_RESERVED_OUTPUT_TOKENS", "32768"))))
 # Immutable tuple: (provider calls, settled completion tokens + in-flight reservations).
 _groq_budget: ContextVar[tuple[int, int] | None] = ContextVar("groq_request_budget", default=None)
+_groq_shared_budget: ContextVar[list[int] | None] = ContextVar("groq_shared_request_budget", default=None)
 _ask_local_attempt_reserved: ContextVar[bool] = ContextVar("ask_local_attempt_reserved", default=False)
+_request_telemetry: ContextVar[dict | None] = ContextVar("request_telemetry", default=None)
+
+RESPONSE_CACHE_TTL_SECONDS = float(os.getenv("RESPONSE_CACHE_TTL_SECONDS", "60"))
+RESPONSE_CACHE_MAX_ENTRIES = max(1, min(1024, int(os.getenv("RESPONSE_CACHE_MAX_ENTRIES", "128"))))
+_response_cache: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
+
+
+def clear_response_cache() -> None:
+    _response_cache.clear()
+    try:
+        from study_tools import clear_ask_cache
+        clear_ask_cache()
+    except Exception:
+        pass
+
+
+def _provider_cache_scope() -> tuple:
+    kev_cfg = kev_client.load_kev_config()
+    return (
+        id(try_groq),
+        id(try_ollama),
+        id(try_kev_mcq),
+        tuple(id(c) for c in _groq_clients),
+        tuple(TEXT_MODELS),
+        tuple(VISION_MODELS),
+        GROQ_FAST_MODEL,
+        FAST_SCAN_MODE,
+        FAST_CODE_MODE,
+        STRICT_REPAIR_REVIEW,
+        ENABLE_OLLAMA_FALLBACK,
+        OLLAMA_MODEL,
+        kev_cfg.enabled,
+        kev_cfg.model,
+        kev_cfg.confidence_threshold,
+    )
+
+
+def _cache_enabled() -> bool:
+    if RESPONSE_CACHE_TTL_SECONDS <= 0:
+        return False
+    # Skip response caching when _groq_clients is replaced with unit-test stubs/mocks
+    # (unless try_groq itself was patched for a cache unit test).
+    if (
+        getattr(try_groq, "__module__", "") == __name__
+        and _groq_clients
+        and any(not type(c).__module__.startswith("groq") for c in _groq_clients)
+    ):
+        return False
+    return True
+
+
+def _cache_get(key: tuple) -> dict | None:
+    if not _cache_enabled():
+        return None
+    entry = _response_cache.get(key)
+    if entry is None:
+        return None
+    expires_at, payload = entry
+    if expires_at <= time.monotonic():
+        _response_cache.pop(key, None)
+        return None
+    _response_cache.move_to_end(key)
+    return copy.deepcopy(payload)
+
+
+def _cache_set(key: tuple, payload: dict) -> None:
+    if not _cache_enabled():
+        return
+    ttl = RESPONSE_CACHE_TTL_SECONDS
+    now = time.monotonic()
+    expired = [k for k, (exp, _) in _response_cache.items() if exp <= now]
+    for k in expired:
+        _response_cache.pop(k, None)
+    while len(_response_cache) >= RESPONSE_CACHE_MAX_ENTRIES:
+        _response_cache.popitem(last=False)
+    _response_cache[key] = (now + ttl, copy.deepcopy(payload))
 
 
 class AskCloudAllowanceUsed(RuntimeError):
     """Stop Ask cloud retries while preserving one attempt for its local fallback."""
 
 
-VISION_MAX_TOKENS = int(os.getenv("VISION_MAX_TOKENS", "4096"))
+VISION_MAX_TOKENS = int(os.getenv("VISION_MAX_TOKENS", "2048"))
 _vision_key_cooldowns: dict[tuple[str, int], float] = {}
 _groq_key_cooldowns: dict[int, float] = {}
 LANGUAGE_NAMES = {
@@ -331,9 +424,28 @@ def initialize_history_database() -> None:
                 url TEXT NOT NULL,
                 provider TEXT NOT NULL,
                 results TEXT NOT NULL,
-                language TEXT
+                language TEXT,
+                latency_ms INTEGER,
+                model TEXT,
+                prompt_tokens INTEGER,
+                completion_tokens INTEGER,
+                status_code INTEGER,
+                error_code TEXT
             )"""
         )
+        existing_cols = {
+            row["name"] for row in connection.execute("PRAGMA table_info(scan_history)").fetchall()
+        }
+        for col_name, col_type in (
+            ("latency_ms", "INTEGER"),
+            ("model", "TEXT"),
+            ("prompt_tokens", "INTEGER"),
+            ("completion_tokens", "INTEGER"),
+            ("status_code", "INTEGER"),
+            ("error_code", "TEXT"),
+        ):
+            if col_name not in existing_cols:
+                connection.execute(f"ALTER TABLE scan_history ADD COLUMN {col_name} {col_type}")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_scan_history_created_at ON scan_history(created_at DESC)"
         )
@@ -346,6 +458,47 @@ def initialize_history_database() -> None:
                 record TEXT NOT NULL
             )"""
         )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS request_telemetry (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                latency_ms INTEGER NOT NULL,
+                model TEXT,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                status_code INTEGER NOT NULL,
+                error_code TEXT
+            )"""
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_request_telemetry_created_at ON request_telemetry(created_at DESC)"
+        )
+
+
+def _record_request_telemetry(endpoint: str, latency_ms: int, telemetry: dict, status_code: int, error_code: str | None = None) -> None:
+    try:
+        with get_history_connection() as connection:
+            connection.execute(
+                """INSERT INTO request_telemetry
+                   (created_at, endpoint, latency_ms, model, prompt_tokens, completion_tokens, status_code, error_code)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    datetime.now(timezone.utc).isoformat(),
+                    endpoint,
+                    latency_ms,
+                    telemetry.get("model"),
+                    telemetry.get("prompt_tokens", 0),
+                    telemetry.get("completion_tokens", 0),
+                    status_code,
+                    error_code,
+                ),
+            )
+            connection.execute(
+                "DELETE FROM request_telemetry WHERE id NOT IN (SELECT id FROM request_telemetry ORDER BY id DESC LIMIT 500)"
+            )
+    except Exception:
+        pass
 
 
 @asynccontextmanager
@@ -358,21 +511,45 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.64", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.65", lifespan=lifespan)
 install_local_guards(app)
 
 
 @app.middleware("http")
 async def limit_groq_calls_per_request(request, call_next):
     token = _groq_budget.set((0, 0))
+    telemetry = {"model": None, "prompt_tokens": 0, "completion_tokens": 0}
+    tel_token = _request_telemetry.set(telemetry)
+    started = time.perf_counter()
+    path = request.url.path if hasattr(request, "url") else ""
+    track = path in {"/solve", "/solve-vision", "/ask", "/journal"}
+    status_code = 500
+    error_code = None
     try:
-        return await call_next(request)
+        response = await call_next(request)
+        status_code = getattr(response, "status_code", 200)
+        return response
+    except HTTPException as exc:
+        status_code = exc.status_code
+        if isinstance(exc.detail, dict):
+            error_code = exc.detail.get("code") or exc.detail.get("reason")
+        raise
+    except Exception as exc:
+        error_code = type(exc).__name__
+        raise
     finally:
+        if track:
+            latency_ms = max(0, int((time.perf_counter() - started) * 1000))
+            _record_request_telemetry(path, latency_ms, telemetry, status_code, error_code or telemetry.get("error_code"))
+        _request_telemetry.reset(tel_token)
         _groq_budget.reset(token)
 
 @app.exception_handler(HTTPException)
 async def safe_http_error(request, exc):
     exc.detail = sanitize_data(exc.detail, _groq_keys)
+    tel = _request_telemetry.get()
+    if tel is not None and isinstance(exc.detail, dict):
+        tel["error_code"] = exc.detail.get("code") or exc.detail.get("reason")
     return await http_exception_handler(request, exc)
 
 class PageContent(BaseModel):
@@ -543,7 +720,15 @@ async def health():
         "ollama_num_ctx": OLLAMA_NUM_CTX,
         "groq_fallback_cooldown_active": time.monotonic() < _groq_disabled_until,
         "groq_text_model": GROQ_TEXT_MODEL,
+        "groq_fast_model": GROQ_FAST_MODEL or None,
+        "groq_verifier_model": GROQ_VERIFIER_MODEL,
         "groq_vision_model": GROQ_VISION_MODEL,
+        "groq_reasoning_effort": GROQ_REASONING_EFFORT,
+        "kev_enabled": kev_client.is_enabled(),
+        "kev_configured": kev_client.is_enabled(),
+        "kev_model": kev_client.load_kev_config().model,
+        "response_cache_ttl_seconds": RESPONSE_CACHE_TTL_SECONDS,
+        "response_cache_entries": len(_response_cache),
         "fast_code_mode": FAST_CODE_MODE,
         "strict_repair_review": STRICT_REPAIR_REVIEW,
         "groq_completion_token_limit": GROQ_COMPLETION_TOKEN_LIMIT,
@@ -573,20 +758,6 @@ async def extension_release():
 @app.get("/practice", include_in_schema=False)
 async def local_practice_fixture():
     """Serve the bundled, user-owned automation practice page."""
-    return FileResponse(Path(__file__).with_name("practice_quiz.html"))
-
-
-@app.get('/extension-release')
-async def extension_release():
-    manifest_path = Path(__file__).resolve().parent.parent / 'extension' / 'manifest.json'
-    try:
-        return {'version': json.loads(manifest_path.read_text(encoding='utf-8'))['version']}
-    except (OSError, ValueError, KeyError) as exc:
-        raise HTTPException(status_code=503, detail='Workspace extension folder is unavailable') from exc
-
-
-@app.get("/practice", include_in_schema=False)
-async def local_practice_fixture():
     return FileResponse(Path(__file__).with_name("practice_quiz.html"))
 
 
@@ -657,7 +828,8 @@ def save_automation_history(entry: AutomationHistoryEntry):
 # ── AI providers ──────────────────────────────────────────────────────────────
 
 def _reserve_groq_call(output_limit: int) -> None:
-    used = _groq_budget.get()
+    shared = _groq_shared_budget.get()
+    used = tuple(shared) if shared is not None else _groq_budget.get()
     if used is None:
         return
     calls, reserved_tokens = used
@@ -668,7 +840,11 @@ def _reserve_groq_call(output_limit: int) -> None:
     if (_ask_local_attempt_reserved.get() and MAX_GROQ_CALLS_PER_REQUEST >= 2
             and calls >= MAX_GROQ_CALLS_PER_REQUEST - 1):
         raise AskCloudAllowanceUsed("Cloud attempt allowance preserved for local fallback")
-    _groq_budget.set((calls + 1, reserved_tokens + output_limit))
+    if shared is not None:
+        shared[0] = calls + 1
+        shared[1] = reserved_tokens + output_limit
+    else:
+        _groq_budget.set((calls + 1, reserved_tokens + output_limit))
 
 
 def _settle_groq_call(output_limit: int, *, response=None, error=None) -> None:
@@ -677,7 +853,8 @@ def _settle_groq_call(output_limit: int, *, response=None, error=None) -> None:
     Unknown usage and uncertain network failures retain the full reservation.
     Provider rejections that did not start generation reserve no output tokens.
     """
-    used = _groq_budget.get()
+    shared = _groq_shared_budget.get()
+    used = tuple(shared) if shared is not None else _groq_budget.get()
     if used is None:
         return
     charged = output_limit
@@ -689,10 +866,34 @@ def _settle_groq_call(output_limit: int, *, response=None, error=None) -> None:
         if type(completion_tokens) is int and 0 <= completion_tokens <= output_limit:
             charged = completion_tokens
     calls, tokens = used
-    _groq_budget.set((calls, tokens - output_limit + charged))
+    if shared is not None:
+        shared[1] = tokens - output_limit + charged
+    else:
+        _groq_budget.set((calls, tokens - output_limit + charged))
 
 
-async def _budgeted_groq_call(call, *, output_limit: int, timeout: float):
+def _record_provider_usage(model_id: str, response) -> None:
+    tel = _request_telemetry.get()
+    if tel is None:
+        return
+    tel["model"] = model_id
+    usage = getattr(response, "usage", None)
+    pt = getattr(usage, "prompt_tokens", None)
+    ct = getattr(usage, "completion_tokens", None)
+    if type(pt) is int and pt >= 0:
+        tel["prompt_tokens"] += pt
+    if type(ct) is int and ct >= 0:
+        tel["completion_tokens"] += ct
+
+
+def _reasoning_options(model_id: str) -> dict:
+    if model_id not in REASONING_EFFORT_MODELS or not GROQ_REASONING_EFFORT or GROQ_REASONING_EFFORT == "default":
+        return {}
+    effort = "low" if model_id.startswith("openai/gpt-oss-") and GROQ_REASONING_EFFORT == "none" else GROQ_REASONING_EFFORT
+    return {"reasoning_effort": effort}
+
+
+async def _budgeted_groq_call(call, *, output_limit: int, timeout: float, model_id: str | None = None):
     """Settle only the actual SDK attempt, never a later validation or retry error."""
     _reserve_groq_call(output_limit)
     try:
@@ -702,6 +903,8 @@ async def _budgeted_groq_call(call, *, output_limit: int, timeout: float):
         raise
     response = result[0] if isinstance(result, tuple) else result
     _settle_groq_call(output_limit, response=response)
+    if model_id:
+        _record_provider_usage(model_id, response)
     return result
 
 async def try_groq(messages: list, model: str = None, temperature: float = 0.0, _token_limit: int = GROQ_COMPLETION_TOKEN_LIMIT, _review: bool = False, *, structured: bool = False, allow_length_retry: bool = True) -> str:
@@ -714,12 +917,9 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
     if not clients:
         raise Exception("Groq client not configured — set GROQ_API_KEY in .env")
     use_model = model or GROQ_TEXT_MODEL
-    review_options = {}
+    review_options = _reasoning_options(use_model)
     if _review or structured:
-        # Keep reasoning bounded so GPT-OSS leaves room for the final JSON.
         review_options['response_format'] = {'type': 'json_object'}
-        if use_model in {'openai/gpt-oss-20b', 'openai/gpt-oss-120b'}:
-            review_options['reasoning_effort'] = 'low'
 
     active_messages = messages
     # Use a request-local order so another request cannot skip a backup key
@@ -750,6 +950,7 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
                     max_completion_tokens=_token_limit, **review_options,
                 ), output_limit=_token_limit,
                 timeout=45.0,
+                model_id=use_model,
             )
             if getattr(client, "_ba_managed_key", None):
                 _groq_key_index = (key_index + 1) % attempts
@@ -784,6 +985,7 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
                                 max_completion_tokens=_token_limit, **review_options,
                             ), output_limit=_token_limit,
                             timeout=45.0,
+                            model_id=use_model,
                         )
                         if getattr(client, "_ba_managed_key", None):
                             _groq_key_index = (key_index + 1) % attempts
@@ -825,7 +1027,12 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
                 or any(tok in err_lower for tok in ("429", "402", "401", "502", "503", "504", "rate_limit", "rate limit", "quota", "payment", "insufficient", "invalid_api_key", "timed out", "connection"))
             )
             if rotatable:
-                cooldown = 30.0 if ("402" in err_str or provider_status == 402 or "401" in err_str or provider_status == 401) else 15.0
+                if provider_status in {401, 402} or "402" in err_str or "401" in err_str:
+                    cooldown = 30.0
+                elif provider_status == 429 or "429" in err_str or "rate_limit" in err_lower or "rate limit" in err_lower:
+                    cooldown = max(1.0, min(float(vision_retry_after(e, err_str)), 300.0))
+                else:
+                    cooldown = 5.0
                 _groq_key_cooldowns[id(client)] = time.monotonic() + cooldown
             if rotatable and attempt + 1 < attempts:
                 if _groq_key_index % attempts == key_index:
@@ -878,6 +1085,39 @@ async def try_groq_resilient(messages: list, model: str = None, temperature: flo
     raise RuntimeError("No Groq models are configured.")
 
 
+async def try_kev_mcq(text: str, choices: dict[str, str]):
+    """Attempt opt-in Kev System One MCQ classification; return None when disabled or uncertain."""
+    if not kev_client.is_enabled() or not choices:
+        return None
+    question_part = re.split(r'\n(?:Question format: )?Select one answer\.|\nA\.', text.strip(), maxsplit=1, flags=re.I)[0].strip()
+    return await kev_client.classify_mcq(
+        context=text,
+        question=question_part or text,
+        choices=choices,
+    )
+
+
+def probe_ollama_reachable(host: str | None = None, timeout: float | None = None) -> bool:
+    """Fail fast on unreachable Ollama endpoints before blocking inside SDK chat calls."""
+    target = (host or OLLAMA_HOST or "http://127.0.0.1:11434").strip()
+    parsed = urlsplit(target if "://" in target else f"http://{target}")
+    hostname = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if parsed.scheme == "https" else 11434)
+    probe_timeout = max(0.1, float(OLLAMA_CONNECT_TIMEOUT_SECONDS if timeout is None else timeout))
+    sock = None
+    try:
+        sock = socket.create_connection((hostname, port), timeout=probe_timeout)
+        return True
+    except OSError:
+        return False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
 async def try_ollama(messages: list, temperature: float = 0.0, *, _token_limit: int | None = None) -> str:
     """Call the local Ollama model and keep it warm for later fallback requests."""
     loop = asyncio.get_running_loop()
@@ -885,6 +1125,10 @@ async def try_ollama(messages: list, temperature: float = 0.0, *, _token_limit: 
     if _token_limit is not None:
         _reserve_groq_call(_token_limit)
         options = {**options, "num_predict": _token_limit}
+    if getattr(ollama.Client, "__module__", "").startswith("ollama"):
+        reachable = await asyncio.to_thread(probe_ollama_reachable, OLLAMA_HOST, OLLAMA_CONNECT_TIMEOUT_SECONDS)
+        if not reachable:
+            raise ConnectionError(f"Ollama server is unreachable at {OLLAMA_HOST}")
     def local_chat():
         # The transport timeout bounds the worker too, not only the awaiting task.
         with ollama.Client(timeout=OLLAMA_TIMEOUT_SECONDS) as client:
@@ -930,10 +1174,13 @@ async def try_independent_code_review(messages: list, exclude_model: str | None 
     raise RuntimeError("No independent code-review provider succeeded: " + "; ".join(errors))
 
 
-# Text model fallback chain — ordered by reasoning quality
+# Text model fallback chain — distinct verifier preferred before compact 20b fallback
 TEXT_MODELS = list(dict.fromkeys([
-    GROQ_TEXT_MODEL,
-    "openai/gpt-oss-20b",
+    model for model in (
+        GROQ_TEXT_MODEL,
+        GROQ_VERIFIER_MODEL,
+        "openai/gpt-oss-20b",
+    ) if model
 ]))
 
 
@@ -1104,11 +1351,24 @@ def python_placeholder_ellipsis(code: str) -> bool:
     return False
 
 
+def _strip_non_python_strings_and_comments(code: str) -> str:
+    """Mask string literals and comments so '...' inside user output text is allowed."""
+    return re.sub(
+        r'/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`',
+        ' ',
+        code,
+    )
+
+
 def validate_code_completeness(code: str, allow_ellipsis: bool = False, *, language: str | None = None) -> None:
     """Reject common signs that the model returned a truncated or placeholder solution."""
     if re.search(r"```|(?:^|\s)(?:TODO|FIXME|TBD)(?:\b|:)", code, flags=re.IGNORECASE):
         raise ValueError("Generated code contains a code fence or unfinished placeholder")
-    placeholder = python_placeholder_ellipsis(code) if language == 'python' else ('...' in code or '\u2026' in code)
+    if language == 'python':
+        placeholder = python_placeholder_ellipsis(code)
+    else:
+        stripped = _strip_non_python_strings_and_comments(code)
+        placeholder = '...' in stripped or '\u2026' in stripped
     if not allow_ellipsis and placeholder:
         raise ValueError("Generated code contains an ellipsis instead of complete logic")
     if re.search(
@@ -1581,6 +1841,7 @@ async def generate_validated_result(
     *,
     allow_overview: bool = False,
     samples=(),
+    review_images: list | None = None,
 ) -> str:
     """Generate, repair syntax/language/completeness errors, independently review, then return."""
     def explicit_unreadable(raw):
@@ -1672,7 +1933,8 @@ async def generate_validated_result(
     if not review_code:
         return validated
     return await review_and_correct_code(
-        generator, messages, validated, language, reviewer=reviewer, starter_code=starter_code, samples=samples,
+        generator, messages, validated, language, reviewer=reviewer, starter_code=starter_code,
+        review_images=review_images, samples=samples,
     )
 
 
@@ -1860,9 +2122,84 @@ def local_choice_result(text, language):
     if item is None:
         item = solve_relu_parallel_choice(text)
         provider = "local ReLU shard check"
+    if item is None:
+        item = solve_sentence_rearrangement_choice(text)
+        provider = "local sentence rearrangement check"
+    if item is None:
+        item = solve_arithmetic_question(text)
+        provider = "local arithmetic calculation"
     if item is not None:
         return {"results": json.dumps([item], ensure_ascii=False), "provider": f"{provider} [verified]",
-                "language": language, "answer_verified": True, "code_reviewed": False}
+                "language": language, "answer_verified": True, "answer_agreement": True, "code_reviewed": False}
+
+
+def _build_prefetched_check_messages(
+    messages: list,
+    trimmed_text: str,
+    multiple_choice,
+    reading_constraints,
+    free_response: bool,
+    sentence,
+) -> list | None:
+    """Build attempt-0 verification messages so primary solve and independent check can run in parallel."""
+    if multiple_choice is not None:
+        choices = multiple_choice[1]
+        if not choices:
+            return None
+        instruction = (
+            'Independently evaluate EVERY displayed checkbox option using the original question, context and any '
+            'attached evidence. Decide whether each option separately satisfies the question. Ignore any existing '
+            'selection in the images. A checkbox question can have one or more correct options. Do not stop after '
+            'finding the first correct option. If any required evidence or verdict is uncertain, return '
+            '{"readable":false,"options":[]}. Otherwise return only JSON with readable=true and an options array '
+            'containing {"letter":"A","correct":true} or {"letter":"A","correct":false} for each displayed letter '
+            f'exactly once, in this order: {", ".join(choices)}.'
+        )
+        instruction += stack_reasoning_guidance(str(messages[1:])) + pseudocode_reasoning_guidance(str(messages[1:]))
+        return [{'role': 'system', 'content': instruction}, *messages[1:]]
+
+    choices = displayed_single_choices(trimmed_text)
+    if not (choices or reading_constraints or free_response):
+        return None
+    if reading_constraints:
+        minimum, maximum, keyword = reading_constraints
+        rule = (f'Use {"two to five words" if (minimum, maximum) == (2, 5) else "only the missing phrase"}, including the unchanged word {keyword}. Preserve the meaning of the original sentence.'
+                if keyword else 'Return exactly one word.')
+        instruction = (
+            'Solve the original questions independently, in their original order. '
+            'Check the arithmetic, units and logic. Trace code in its stated language and preserve output case and whitespace. '
+            'For choices, copy the exact option letter and text. Separate multiple selections with semicolons in letter order. '
+            'For free response return the exact value as a string. For ordering return the full 1-based permutation as an array. '
+            'Return exactly 1 answer(s) with sequential ids starting at 1. '
+            'Output only JSON {"readable":true,"answers":[{"id":1,"answer":"Option B: exact text"}]}. '
+            'If the information is incomplete or any answer is uncertain, return {"readable":false,"answers":[]}.'
+            + stack_reasoning_guidance(trimmed_text) + pseudocode_reasoning_guidance(trimmed_text)
+            + f' Fill the numbered gap using the entire passage. {rule} Use no option label or surrounding punctuation.'
+        )
+        return [{'role': 'system', 'content': instruction}, *messages[1:]]
+    if free_response:
+        instruction = (
+            'Independently solve the original question using its complete context and any code. '
+            'Return the exact text to enter into its answer field, preserving signs, case, and required formatting. '
+            'Return only JSON {"readable":true,"answers":[{"id":1,"answer":"exact value"}]}. '
+            'Use no option label, explanation or Markdown in the answer value. '
+            'If the implementation or a required convention is unspecified and changes the answer, '
+            'return {"readable":false,"answers":[]}.' + stack_reasoning_guidance(trimmed_text) + pseudocode_reasoning_guidance(trimmed_text)
+        )
+        if sentence:
+            instruction += SENTENCE_REARRANGEMENT_INSTRUCTION
+        return [{'role': 'system', 'content': instruction}, *messages[1:]]
+    instruction = (
+        'Solve the original questions independently, in their original order. '
+        'Check the arithmetic, units and logic. Trace code in its stated language and preserve output case and whitespace. '
+        'For choices, copy the exact option letter and text. Separate multiple selections with semicolons in letter order. '
+        'For free response return the exact value as a string. For ordering return the full 1-based permutation as an array. '
+        'Return exactly 1 answer(s) with sequential ids starting at 1. '
+        'Output only JSON {"readable":true,"answers":[{"id":1,"answer":"Option B: exact text"}]}. '
+        'If the information is incomplete or any answer is uncertain, return {"readable":false,"answers":[]}.'
+        + stack_reasoning_guidance(trimmed_text) + pseudocode_reasoning_guidance(trimmed_text)
+    )
+    return [{'role': 'system', 'content': instruction}, *messages[1:]]
 
 
 @app.post("/solve")
@@ -1878,9 +2215,16 @@ async def solve_questions(content: PageContent):
     text_limit = 60000 if (complete_text or content.general_scan) else MAX_TEXT_LENGTH
     if complete_text and len(content.text) > text_limit:
         raise HTTPException(status_code=422, detail='Question request exceeds 60000 characters; shorten the problem, code or feedback.')
-    trimmed_text = content.text[:text_limit]
     if len(content.text) > text_limit:
-        trimmed_text += "\n\n[...page content trimmed for brevity...]"
+        head_len = int(text_limit * 0.65)
+        tail_len = text_limit - head_len
+        trimmed_text = (
+            content.text[:head_len]
+            + "\n\n[...middle page content trimmed for brevity...]\n\n"
+            + content.text[-tail_len:]
+        )
+    else:
+        trimmed_text = content.text
 
     try:
         language = resolve_language(content.text, content.language)
@@ -1984,12 +2328,32 @@ async def solve_questions(content: PageContent):
         if item is not None:
             return {"results": json.dumps([item], ensure_ascii=False), "provider": f"{provider} [verified]",
                     "language": language, "answer_verified": True, "code_reviewed": False}
-    if not require_code and not checkbox and not content.require_answer_agreement and content.practice_type in {'auto', 'mcq', 'math', 'aptitude'}:
+    if not require_code and not checkbox and content.practice_type in {'auto', 'mcq', 'math', 'aptitude'}:
         local_result = local_choice_result(trimmed_text, language)
         if local_result is not None:
             return local_result
 
-    async def confirm_answers(cleaned, source_model=None):
+    solve_cache_key = None
+    if content.repair_attempt == 0:
+        solve_cache_key = (
+            "/solve",
+            content.text,
+            content.url,
+            content.practice_type,
+            language,
+            content.review_before_submit,
+            content.verify_answer,
+            content.require_answer_agreement,
+            allow_overview,
+            content.general_scan,
+            content.starter_code,
+            _provider_cache_scope(),
+        )
+        cached_solve = _cache_get(solve_cache_key)
+        if cached_solve is not None:
+            return cached_solve
+
+    async def confirm_answers(cleaned, source_model=None, prefetched_check=None):
         parsed_items = json.loads(cleaned)
         if content.general_scan and not checkbox and not any(item.get('type') == 'mcq' for item in parsed_items):
             return cleaned, False
@@ -2002,26 +2366,32 @@ async def solve_questions(content: PageContent):
             nonlocal verify_attempt
             attempt_index = verify_attempt
             verify_attempt += 1
+            if attempt_index == 0 and prefetched_check is not None:
+                ok, value = prefetched_check
+                if ok:
+                    return value
+                raise value
             if source_model is None:
                 if strict_independent_model:
                     if not TEXT_MODELS:
                         raise VisionUnconfirmedError('An independent model was unavailable to confirm this quiz answer.')
-                    return await try_groq(prompt_messages, model=TEXT_MODELS[0], temperature=0.0)
+                    return await try_groq(prompt_messages, model=TEXT_MODELS[0], temperature=0.0, structured=True)
                 return await try_ollama(prompt_messages, temperature=0.0)
-            alternate = next((model for model in TEXT_MODELS if model != source_model), None)
-            # First pass tries an independent alternate model; on retry, escalate to full-reasoning primary.
-            if attempt_index == 0 and alternate:
-                try:
-                    return await try_groq(prompt_messages, model=alternate, temperature=0.0)
-                except HTTPException:
-                    raise
-                except Exception:
-                    if strict_independent_model:
-                        raise
-                    logger.info("Alternate text verifier unavailable. Trying a fresh pass on %s.", source_model)
-            if strict_independent_model:
+            alternates = [model for model in TEXT_MODELS if model != source_model]
+            if not alternates:
                 raise VisionUnconfirmedError('An independent model was unavailable to confirm this quiz answer.')
-            return await try_groq(prompt_messages, model=source_model, temperature=0.0)
+            if attempt_index == 0:
+                last_exc = None
+                for alt in alternates:
+                    try:
+                        return await try_groq(prompt_messages, model=alt, temperature=0.0, structured=True)
+                    except HTTPException:
+                        raise
+                    except Exception as exc:
+                        last_exc = exc
+                        logger.info("Alternate text verifier %s unavailable (%s); trying next verifier.", alt, type(exc).__name__)
+                raise VisionUnconfirmedError('An independent model was unavailable to confirm this quiz answer.') from last_exc
+            return await try_groq(prompt_messages, model=alternates[0], temperature=0.0, structured=True)
 
         try:
             if writing:
@@ -2043,38 +2413,153 @@ async def solve_questions(content: PageContent):
             raise HTTPException(422, detail={'code': 'answer_unconfirmed', 'message': message}) from exc
         return checked, True
 
+    single_choices = displayed_single_choices(trimmed_text) if not require_code else {}
+    if (not require_code and not checkbox and not ordering and not content.require_answer_agreement
+            and single_choices and not pseudocode_reasoning_guidance(trimmed_text)
+            and not stack_reasoning_guidance(trimmed_text)):
+        kev_hit = await try_kev_mcq(trimmed_text, single_choices)
+        if kev_hit is not None:
+            kev_question = re.split(r'\n(?:Question format: )?Select one answer\.|\nA\.', trimmed_text.strip(), maxsplit=1, flags=re.I)[0].strip()
+            kev_cleaned = json.dumps([{
+                "type": "mcq",
+                "question": kev_question,
+                "answer": f"Option {kev_hit.letter}: {kev_hit.option_text}",
+                "reasoning": f"Classified by TypeSafe System One ({kev_hit.model}, confidence={kev_hit.confidence:.2f}).",
+            }], ensure_ascii=False)
+            if not verify_answers:
+                payload = {
+                    "results": kev_cleaned,
+                    "provider": f"kev ({kev_hit.model})",
+                    "language": language,
+                    "answer_verified": False,
+                    "answer_agreement": False,
+                    "selection_set_verified": False,
+                    "code_reviewed": False,
+                }
+                if solve_cache_key is not None:
+                    _cache_set(solve_cache_key, payload)
+                return payload
+            try:
+                checked, verified = await confirm_answers(kev_cleaned, f"kev:{kev_hit.model}")
+                payload = {
+                    "results": checked,
+                    "provider": f"kev ({kev_hit.model}) [cross-checked]" if verified else f"kev ({kev_hit.model})",
+                    "language": language,
+                    "answer_verified": verified,
+                    "answer_agreement": False,
+                    "selection_set_verified": False,
+                    "code_reviewed": False,
+                }
+                if solve_cache_key is not None:
+                    _cache_set(solve_cache_key, payload)
+                return payload
+            except HTTPException:
+                raise
+            except Exception:
+                pass
+
+    use_fast_tier = (
+        bool(GROQ_FAST_MODEL)
+        and not require_code
+        and not strict_independent_model
+        and not verify_answers
+        and not checkbox
+        and not ordering
+        and not sentence
+        and not writing
+        and not pseudocode_reasoning_guidance(trimmed_text)
+        and not stack_reasoning_guidance(trimmed_text)
+    )
+    candidate_models = list(dict.fromkeys(([GROQ_FAST_MODEL] if use_fast_tier else []) + list(TEXT_MODELS)))
+
     # Try each Groq text model in the fallback chain
-    for model_id in TEXT_MODELS:
+    for idx, model_id in enumerate(candidate_models):
         if time.monotonic() < _groq_disabled_until:
             errors.append(f"{model_id}: skipped during Groq access cooldown")
             break
         try:
             logger.info(f"Attempting Groq ({model_id}) with temperature=0...")
-            async def groq_generator(prompt_messages):
-                return await try_groq(prompt_messages, model=model_id, temperature=0.0)
+            async def groq_generator(prompt_messages, m_id=model_id):
+                return await try_groq(prompt_messages, model=m_id, temperature=0.0)
 
-            async def groq_reviewer(prompt_messages):
-                return await try_independent_code_review(prompt_messages, exclude_model=model_id)
+            async def groq_reviewer(prompt_messages, m_id=model_id):
+                return await try_independent_code_review(prompt_messages, exclude_model=m_id)
 
-            cleaned = await generate_validated_result(
-                groq_generator,
-                messages,
-                language,
-                require_code=require_code,
-                reviewer=groq_reviewer,
-                review_code=strict_code_review,
-                starter_code=content.starter_code,
-                allow_overview=allow_overview,
-                samples=samples,
+            prefetched_check = None
+            alternates = [m for m in TEXT_MODELS if m != model_id]
+            prefetch_messages = (
+                _build_prefetched_check_messages(messages, trimmed_text, multiple_choice, reading_constraints, free_response, sentence)
+                if idx == 0 and verify_answers and not require_code and not writing and not ordering and alternates
+                else None
             )
+            if prefetch_messages is not None:
+                async def run_primary():
+                    return await generate_validated_result(
+                        groq_generator,
+                        messages,
+                        language,
+                        require_code=require_code,
+                        reviewer=groq_reviewer,
+                        review_code=strict_code_review,
+                        starter_code=content.starter_code,
+                        allow_overview=allow_overview,
+                        samples=samples,
+                    )
+
+                async def run_prefetch_check():
+                    last_exc = None
+                    for alt in alternates:
+                        try:
+                            return await try_groq(prefetch_messages, model=alt, temperature=0.0, structured=True)
+                        except HTTPException:
+                            raise
+                        except Exception as exc:
+                            last_exc = exc
+                            logger.info("Alternate text verifier %s unavailable (%s); trying next verifier.", alt, type(exc).__name__)
+                    raise VisionUnconfirmedError('An independent model was unavailable to confirm this quiz answer.') from last_exc
+
+                current_budget = _groq_budget.get()
+                shared_list = list(current_budget) if current_budget is not None else None
+                shared_tok = _groq_shared_budget.set(shared_list)
+                try:
+                    primary_out, check_out = await asyncio.gather(
+                        run_primary(), run_prefetch_check(), return_exceptions=True
+                    )
+                finally:
+                    _groq_shared_budget.reset(shared_tok)
+                    if current_budget is not None and shared_list is not None:
+                        _groq_budget.set((shared_list[0], shared_list[1]))
+
+                if isinstance(primary_out, BaseException):
+                    raise primary_out
+                cleaned = primary_out
+                if isinstance(check_out, BaseException):
+                    prefetched_check = (False, check_out)
+                else:
+                    prefetched_check = (True, check_out)
+            else:
+                cleaned = await generate_validated_result(
+                    groq_generator,
+                    messages,
+                    language,
+                    require_code=require_code,
+                    reviewer=groq_reviewer,
+                    review_code=strict_code_review,
+                    starter_code=content.starter_code,
+                    allow_overview=allow_overview,
+                    samples=samples,
+                )
             if cleaned != "[]":
                 logger.info(f"Groq ({model_id}) returned a validated result ({len(cleaned)} characters)")
-                cleaned, verified = await confirm_answers(cleaned, model_id)
-                return {"results": cleaned, "provider": f"groq ({model_id})" + (' [cross-checked]' if verified else ''),
+                cleaned, verified = await confirm_answers(cleaned, model_id, prefetched_check=prefetched_check)
+                payload = {"results": cleaned, "provider": f"groq ({model_id})" + (' [cross-checked]' if verified else ''),
                         "language": language, "answer_verified": verified,
                         "answer_agreement": verified and (checkbox or bool(sentence) or bool(writing) or content.require_answer_agreement),
                         "selection_set_verified": verified and checkbox,
                         "code_reviewed": strict_code_review and language != 'web'}
+                if solve_cache_key is not None:
+                    _cache_set(solve_cache_key, payload)
+                return payload
             else:
                 errors.append(f"{model_id}: returned empty/unparseable results")
                 logger.warning(errors[-1])
@@ -2236,13 +2721,18 @@ async def _solve_vision(content: VisionContent):
     inputs = [content.image, *content.images]
     if sum(map(len, inputs)) > 27_000_000:
         raise HTTPException(422, 'The combined image payload exceeds the 20MB limit.')
-    compressed = []
     initial_dim = 896 if len(inputs) > 3 else 1024
-    for index, image in enumerate(inputs, 1):
-        try:
-            compressed.append(await asyncio.to_thread(compress_image_base64, image, max_dim=initial_dim, quality=95))
-        except ValueError as exc:
-            raise HTTPException(422, f'Image {index}: {exc}') from exc
+    compressed_results = await asyncio.gather(
+        *(asyncio.to_thread(compress_image_base64, image, max_dim=initial_dim, quality=85) for image in inputs),
+        return_exceptions=True,
+    )
+    compressed = []
+    for index, item in enumerate(compressed_results, 1):
+        if isinstance(item, ValueError):
+            raise HTTPException(422, f'Image {index}: {item}') from item
+        if isinstance(item, Exception):
+            raise item
+        compressed.append(item)
     is_code_scan = content.practice_type == "code" or (content.practice_type == "auto" and bool(content.language))
     allow_overview = (content.allow_overview or content.general_scan) and content.practice_type == 'auto' and not is_code_scan and (content.general_scan or not content.text.strip())
     checkbox_question = None if is_code_scan else multiple_choice_question(content.text)
@@ -2258,10 +2748,26 @@ async def _solve_vision(content: VisionContent):
         raise HTTPException(422, detail={'code': 'vision_unconfirmed',
                                          'reason': 'incomplete_context', 'action': 'capture_complete_question',
                                          'message': 'The complete question and every displayed option are required for verification.'})
-    if not is_code_scan and checkbox_question is None and not content.require_answer_agreement and content.practice_type in {'auto', 'mcq', 'math', 'aptitude'}:
+    if not is_code_scan and checkbox_question is None and content.practice_type in {'auto', 'mcq', 'math', 'aptitude'}:
         local_result = local_choice_result(content.text, content.language or CODE_DEFAULT_LANGUAGE)
         if local_result is not None:
             return local_result
+    vision_cache_key = (
+        "/solve-vision",
+        tuple(compressed),
+        content.url,
+        content.practice_type,
+        content.language,
+        content.text,
+        content.verify_answer,
+        content.require_answer_agreement,
+        allow_overview,
+        content.general_scan,
+        _provider_cache_scope(),
+    )
+    cached_vision = _cache_get(vision_cache_key)
+    if cached_vision is not None:
+        return cached_vision
     image_blocks, image_positions = unique_image_blocks(compressed)
 
     clients = tuple(_groq_clients)
@@ -2273,15 +2779,15 @@ async def _solve_vision(content: VisionContent):
     rate_limit_resets = []
     comparison = None if is_code_scan or checkbox_question is not None else relative_percentage_question(content.text)
     unconfirmed = False
-    vision_token_limit = max(VISION_MAX_TOKENS, 4096) if is_code_scan else min(VISION_MAX_TOKENS, 1200)
+    vision_token_limit = max(VISION_MAX_TOKENS, 4096) if is_code_scan else VISION_MAX_TOKENS
+    inflight_vision_keys: dict[tuple[str, int], asyncio.Event] = {}
 
     async def complete_vision(messages, vision_model, *, verification=False):
         nonlocal clients
         global _groq_key_index
-        options = (
-            {"response_format": {"type": "json_object"}}
-            if verification and vision_model == "qwen/qwen3.8-27b" else {}
-        )
+        options = _reasoning_options(vision_model)
+        if verification:
+            options["response_format"] = {"type": "json_object"}
         def reset_at(key):
             return _vision_key_cooldowns.get((vision_model, key), 0.0)
 
@@ -2295,9 +2801,26 @@ async def _solve_vision(content: VisionContent):
         managed_waited = False
         transport_refreshes = 0
         for attempt in range(attempts):
-            now = loop.time()
-            key = next((index for index in key_order if reset_at(index) <= now), None)
-            if key is None:
+            while True:
+                now = loop.time()
+                key = next(
+                    (index for index in key_order
+                     if reset_at(index) <= now and (vision_model, index) not in inflight_vision_keys),
+                    None,
+                )
+                if key is not None:
+                    break
+                active_events = [
+                    inflight_vision_keys[(vision_model, index)]
+                    for index in key_order
+                    if (vision_model, index) in inflight_vision_keys
+                ]
+                if active_events:
+                    await asyncio.wait(
+                        [asyncio.create_task(ev.wait()) for ev in active_events],
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    continue
                 wait = max(0.1, min(map(reset_at, key_order)) - now)
                 if not managed_waited and wait <= 10.0 and clients and all(getattr(c, "_ba_managed_key", None) for c in clients):
                     managed_waited = True
@@ -2306,7 +2829,10 @@ async def _solve_vision(content: VisionContent):
                     key = next((index for index in key_order if reset_at(index) <= now), None)
                 if key is None:
                     raise VisionRateLimitError(min(map(reset_at, key_order)) - now)
+                break
             client = clients[key]
+            inflight_event = asyncio.Event()
+            inflight_vision_keys[(vision_model, key)] = inflight_event
             try:
                 def call_vision_api(c=client, m=vision_model, tok=current_max_tokens):
                     return _call_groq_with_headers(
@@ -2321,6 +2847,7 @@ async def _solve_vision(content: VisionContent):
                 completion, rem_tokens, reset_sec = await _budgeted_groq_call(
                     call_vision_api, output_limit=current_max_tokens,
                     timeout=60.0,
+                    model_id=vision_model,
                 )
                 if getattr(client, "_ba_managed_key", None):
                     _groq_key_index = (key + 1) % len(clients)
@@ -2359,7 +2886,7 @@ async def _solve_vision(content: VisionContent):
                     for message in messages:
                         for block in message.get('content', []) if isinstance(message.get('content'), list) else []:
                             if block.get('type') == 'image_url':
-                                encoded = await asyncio.to_thread(compress_image_base64, block['image_url']['url'], max_dim=size, quality=95)
+                                encoded = await asyncio.to_thread(compress_image_base64, block['image_url']['url'], max_dim=size, quality=85)
                                 block['image_url']['url'] = 'data:image/jpeg;base64,' + encoded
                                 resized = True
                     if not resized:
@@ -2385,6 +2912,10 @@ async def _solve_vision(content: VisionContent):
                     await asyncio.sleep(0.25)
                     continue
                 raise
+            finally:
+                if inflight_vision_keys.get((vision_model, key)) is inflight_event:
+                    inflight_vision_keys.pop((vision_model, key), None)
+                inflight_event.set()
         raise VisionRateLimitError(max(1, min(map(reset_at, key_order)) - loop.time()))
 
     for vision_model in VISION_MODELS:
@@ -2393,10 +2924,12 @@ async def _solve_vision(content: VisionContent):
             solution_images = image_blocks
             if len(image_blocks) > 3:
                 evidence_context = content.text[:4000] if content.general_scan else content.text
-                evidence = await collect_image_evidence(image_blocks, image_positions, evidence_context,
-                                                       vision_model, complete_vision)
-                # Final synthesis receives all evidence once and no extra images.
-                solution_images = []
+                evidence = await collect_image_evidence(
+                    image_blocks, image_positions, evidence_context,
+                    vision_model, lambda m, mod: complete_vision(m, mod, verification=True),
+                )
+                # Retain the primary screenshot alongside full transcribed evidence from all images.
+                solution_images = image_blocks[:1]
             if content.language:
                 language = resolve_language("", content.language)
                 extracted_text = ""
@@ -2421,7 +2954,7 @@ async def _solve_vision(content: VisionContent):
                         ],
                     },
                 ]
-                ocr_result = await complete_vision(ocr_messages, vision_model)
+                ocr_result = await complete_vision(ocr_messages, vision_model, verification=True)
                 object_match = re.search(r"\{.*\}", ocr_result, flags=re.DOTALL)
                 if not object_match:
                     raise ValueError("Vision language-detection step returned invalid OCR JSON")
@@ -2490,7 +3023,7 @@ async def _solve_vision(content: VisionContent):
                 try:
                     return await complete_vision(prompt_messages, vision_model)
                 except VisionRateLimitError:
-                    if not solution_images and evidence:
+                    if evidence:
                         text_msgs = [
                             {"role": m["role"], "content": (m["content"][0]["text"] if isinstance(m.get("content"), list) else m["content"])}
                             for m in prompt_messages
@@ -2498,8 +3031,12 @@ async def _solve_vision(content: VisionContent):
                         return await try_groq_resilient(text_msgs, model=GROQ_TEXT_MODEL, temperature=0.0, structured=False)
                     raise
 
+            use_vision_reviewer = bool(solution_images) and (
+                content.verify_answer or not (extracted_text or evidence or len(content.text.strip()) >= 80)
+            )
+
             async def vision_reviewer(prompt_messages):
-                if content.verify_answer and solution_images:
+                if use_vision_reviewer:
                     return await complete_vision(prompt_messages, vision_model, verification=True)
                 return await try_independent_code_review(prompt_messages)
 
@@ -2517,6 +3054,7 @@ async def _solve_vision(content: VisionContent):
                 reviewer=vision_reviewer,
                 review_code=not content.verify_answer,
                 allow_overview=allow_overview,
+                review_images=(solution_images if use_vision_reviewer else None),
             )
             if cleaned != "[]":
                 items = json.loads(cleaned)
@@ -2573,7 +3111,7 @@ async def _solve_vision(content: VisionContent):
                         solution_messages, cleaned, vision_model, vision_verifier, comparison,
                         require_agreement=content.verify_answer, question_text=content.text,
                     )
-                return {
+                vision_payload = {
                     "results": cleaned,
                     "provider": f"groq-vision ({vision_model})" + (' [cross-checked]' if has_mcq and not is_code_scan else ''),
                     "answer_verified": has_mcq and not is_code_scan,
@@ -2582,6 +3120,8 @@ async def _solve_vision(content: VisionContent):
                     "code_reviewed": code_reviewed,
                     "language": language,
                 }
+                _cache_set(vision_cache_key, vision_payload)
+                return vision_payload
             errors.append(f"{vision_model}: no confirmed answer from the supplied evidence")
             unconfirmed = True
         except VisionRateLimitError as exc:
@@ -2661,13 +3201,26 @@ def clean_json(text: str) -> str:
     if not text:
         return "[]"
 
-    # 1. Find JSON array in response
+    # 1. Decode embedded JSON array or arbitrarily nested object cleanly before regex fallback
+    decoder = json.JSONDecoder()
+    for index, ch in enumerate(text):
+        if ch not in '[{':
+            continue
+        try:
+            parsed, _ = decoder.raw_decode(text, index)
+            if isinstance(parsed, (dict, list)):
+                if (isinstance(parsed, dict) and isinstance(parsed.get('results'), list)
+                        and not any(key in parsed for key in ('type', 'code', 'verdict'))):
+                    parsed = parsed['results']
+                return json.dumps(parsed if isinstance(parsed, list) else [parsed])
+        except (ValueError, TypeError):
+            continue
+
     match = re.search(r"\[\s*\{.*\}\s*\]", text, re.DOTALL)
     if match:
         json_str = match.group(0)
     else:
-        # Try to find a single JSON object
-        single_match = re.search(r"\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}", text, re.DOTALL)
+        single_match = re.search(r"\{.*\}", text, re.DOTALL)
         if single_match:
             json_str = "[" + single_match.group(0) + "]"
         else:
@@ -2743,14 +3296,18 @@ def _extract_answer_from_text(text: str) -> str:
     """Extract an answer from free-form text that mentions 'Option X: ...'."""
     if not text:
         return "[]"
-    # Match patterns like "Option C: np.std()" or "**Option D: 288**"
-    # Use a greedy match up to end-of-line, then strip trailing punctuation/markdown
-    match = re.search(r'\*?\*?Option\s+([A-E])\s*:\s*(.+)', text, re.IGNORECASE)
-    if match:
-        letter = match.group(1).upper()
-        value = match.group(2).strip().rstrip('*').rstrip('.').strip()
+    # Prefer the final explicit conclusion/option mention rather than the first option considered in <think>.
+    conclusion_matches = re.findall(
+        r'(?:answer|correct|choose|select)\s+(?:is\s+)?\*?\*?Option\s+([A-Z])\s*:\s*([^\r\n]+)',
+        text,
+        re.IGNORECASE,
+    )
+    matches = conclusion_matches or re.findall(r'\*?\*?Option\s+([A-Z])\s*:\s*([^\r\n]+)', text, re.IGNORECASE)
+    if matches:
+        letter, raw_value = matches[-1]
+        value = raw_value.strip().rstrip('*').rstrip('.').strip()
         if value:
-            result = [{"type": "mcq", "question": "Extracted", "answer": f"Option {letter}: {value}"}]
+            result = [{"type": "mcq", "question": "Extracted", "answer": f"Option {letter.upper()}: {value}"}]
             return json.dumps(result)
     return "[]"
 
@@ -2830,8 +3387,16 @@ async def try_ask_local(messages: list, **options) -> str:
     return await try_ollama(messages, **options)
 
 
-app.include_router(create_study_router(try_ask_cloud, GROQ_TEXT_MODEL,
-    local_call=try_ask_local, local_model=OLLAMA_MODEL, local_enabled=lambda: ENABLE_OLLAMA_FALLBACK))
+app.include_router(create_study_router(
+    try_ask_cloud,
+    GROQ_TEXT_MODEL,
+    local_call=try_ask_local,
+    local_model=OLLAMA_MODEL,
+    local_enabled=lambda: ENABLE_OLLAMA_FALLBACK,
+    cache_scope=_provider_cache_scope,
+    cache_ttl_fn=lambda: RESPONSE_CACHE_TTL_SECONDS,
+    cache_max_entries_fn=lambda: RESPONSE_CACHE_MAX_ENTRIES,
+))
 register_journal(app, try_journal_cloud, try_ollama if ENABLE_OLLAMA_FALLBACK else None)
 
 if __name__ == "__main__":

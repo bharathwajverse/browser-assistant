@@ -203,6 +203,17 @@ chrome.commands?.onCommand.addListener(async (command: string) => {
     const match = /^panel-(open|close|vision|minimal)$/.exec(command);
     if (!match) return;
     const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+    const session = typeof detachedPanelSession === 'function' ? await detachedPanelSession().catch(() => undefined) : undefined;
+    if (session && tab && (tab.windowId === session.windowId || tab.id === session.targetTabId)) {
+        const panelTabs = await chrome.tabs.query({windowId: session.windowId}).catch(() => []);
+        const detachedTab = panelTabs.find(item => (item.url || item.pendingUrl) === detachedPage());
+        if (detachedTab?.id !== undefined) {
+            if (match[1] === 'open') await chrome.windows.update(session.windowId, {focused: true}).catch(() => {});
+            try { await chrome.tabs.sendMessage(detachedTab.id, {action: 'detached:command', command: match[1]}); }
+            catch { /* Detached window may have closed concurrently. */ }
+            return;
+        }
+    }
     if (!tab?.id) return;
     try { await chrome.tabs.sendMessage(tab.id, {action: `panel:${match[1]}`}, {frameId: 0}); }
     catch { /* Not a page the assistant can run on. */ }

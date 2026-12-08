@@ -613,9 +613,11 @@ test('floating and separate panels in Chromium', {timeout: 120_000}, async t => 
             await detached.locator('#assistant-scan-btn').click();
             await detached.locator('#assistant-root').getByText(/Option C/).waitFor();
             await detached.keyboard.press('BracketLeft');
-            await detached.locator('#assistant-root').waitFor({state: 'hidden'});
+            await detached.locator('body.detached-minimal').waitFor();
+            await detached.locator('.assistant-content').waitFor({state: 'hidden'});
+            assert.equal(await detached.locator('#assistant-root').isVisible(), true);
             await detached.keyboard.press('Backquote');
-            await detached.locator('#assistant-root').waitFor();
+            await detached.locator('.assistant-content').waitFor();
             await detached.keyboard.press('Backslash');
             await eventually(async () => (await worker.evaluate(() => globalThis.testRequests)).some(request =>
                 request.path === '/solve-vision' && request.url === practice && request.image?.startsWith('data:image/png;')),

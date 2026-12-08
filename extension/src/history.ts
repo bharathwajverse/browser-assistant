@@ -104,8 +104,12 @@
             records = responses[0].value as ScanRecord[];
             clearDetails();
             renderScans();
+        } else if (!records.length) {
+            clearDetails();
+            renderScans();
         }
         if (responses[1].status === 'fulfilled') renderRuns(responses[1].value as RunRecord[]);
+        else runs.replaceChildren();
         const failure = responses.find(item => item.status === 'rejected') as PromiseRejectedResult | undefined;
         setStatus(failure ? failure.reason?.message || 'Could not load saved history.' : 'Saved history loaded.', Boolean(failure));
         setBusy(false);
