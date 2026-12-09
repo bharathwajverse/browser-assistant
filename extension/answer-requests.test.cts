@@ -141,6 +141,15 @@ test('incomplete screenshot context is sent for review without a duplicate solve
     })),/Capture the complete question/);
     assert.equal(calls,1);
 });
+test('independent disagreement is sent for review without repeating the same models',async()=>{
+    let calls=0;
+    await assert.rejects(setup().run(options(async()=>{
+        calls++;
+        return {ok:false,status:422,data:{detail:{code:'answer_unconfirmed',reason:'disagreement',
+            message:'Independent solves disagreed'}}};
+    })),/Independent solves disagreed/);
+    assert.equal(calls,1);
+});
 test('429 groq_cooldown retries across cooldown waits without burning normal attempts',async()=>{
     let calls=0;
     const sleeps=[];

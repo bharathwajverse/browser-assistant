@@ -1,3 +1,8 @@
+# Browser Assistant 2.9.70
+
+- **QA and KEV Reliability**: Bounds recovery when a question re-renders, avoids duplicate model calls after an explicit disagreement, and keeps disputed choices unverified. Kev now validates confidence for its selected option, briefly backs off when its server fails, and falls back to Groq if its answer cannot be confirmed. Kev requires a separately running server; this release does not install model weights or remove provider token limits.
+- **Qwen Verification**: Omits an incompatible structured response setting on Qwen requests, preventing a known `400 json_validate_failed` failure. QA retries a changed question without selecting a stale answer and routes unconfirmed practice answers to review.
+
 # Browser Assistant 2.9.69
 
 - **CCBP KaTeX/Unicode & Python/NumPy MCQ Consensus**: Expands `bind_displayed_choice` with Unicode superscript/subscript and LaTeX `loose_math_key` normalization (preserving cross-option conflict rejection), preserves newlines inside `<pre>` and multi-line `<code>` blocks in `automation-policy.ts` (`textOf`), and adds regression tests in `server/test_ccbp_consensus_regressions.py` and `extension/ccbp-code-newlines.test.cts`.

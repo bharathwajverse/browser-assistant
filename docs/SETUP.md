@@ -8,6 +8,7 @@ The backend explicitly loads `server/.env`; process environment variables take p
 | GROQ_TEXT_MODEL | openai/gpt-oss-120b; fallback openai/gpt-oss-20b, then Ollama |
 | GROQ_VISION_MODEL | qwen/qwen3.8-27b; must support images and be available on your account |
 | GROQ_VISION_FALLBACK_MODELS | Optional comma-separated vision model IDs available on your account; no speculative default |
+| KEV_API_URL | Empty by default. Set to the base URL of a separately running [Kev](https://github.com/jaredpalmer/kev) server, normally `http://127.0.0.1:8009` for a local install. |
 | OLLAMA_MODEL | llama3; install separately |
 | ENABLE_OLLAMA_FALLBACK | false; set true to allow local text/Ask fallback after cloud unavailability |
 | OLLAMA_HOST | Ollama SDK default; normally http://127.0.0.1:11434 |
@@ -20,6 +21,8 @@ The backend explicitly loads `server/.env`; process environment variables take p
 | HISTORY_DB_PATH | Empty preserves `server/scan_history.db`; an optional existing writable path supports explicit deployment storage |
 
 The extension uses `http://127.0.0.1:8000` by default. To use a hosted API, open the extension icon, enter its HTTPS URL and the same `SERVER_API_TOKEN` in **Backend connection**, then save. `/health` reports configuration, not successful provider authentication or Ollama reachability.
+
+Kev is optional and is not bundled with Browser Assistant. Install and start it using the [Kev quick start](https://github.com/jaredpalmer/kev#run-it-locally), then set `KEV_API_URL` in `server/.env` and restart the backend. `/health` reports `kev_enabled`; it does not prove the Kev server is reachable. Kev classifies single-choice decisions; Groq still solves and verifies answers. Its confidence is a decision score, not a correctness guarantee. When Kev is unavailable, Browser Assistant falls back to Groq and briefly avoids repeated slow connection attempts.
 
 Each HTTP request has a bounded Groq attempt count (`MAX_GROQ_CALLS_PER_REQUEST`, default 8) and output allowance (`MAX_GROQ_RESERVED_OUTPUT_TOKENS`, default 32768). Completed calls charge the provider's reported completion tokens, including reasoning, and release their unused reservation for verification. Unknown usage and uncertain transport outcomes retain the requested maximum. Known authentication, quota, size and rate-limit rejections release output reservations but still count as attempts. These application limits are separate from provider quotas and do not remove them.
 

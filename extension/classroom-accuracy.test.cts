@@ -121,3 +121,75 @@ test('non-classroom code practice defers via continueAfterUnverifiedQuestion ins
     assert.equal(deferredCalls,1);
     assert.notEqual(automation.state,'PAUSED');
 });
+
+test('Question changed while requesting an answer continues to the current question instead of stopping with ERROR',async()=>{
+    const pathname='/default-question/practice/fixture/question';
+    const location={origin:'https://learning.ccbp.in',pathname,href:'https://learning.ccbp.in'+pathname};
+    const automation={running:true,runId:1,processed:new Set(),deferredQuestions:new Set()};
+    let attempts=0,clicks=0,submits=0;
+    const question={signature:'q-after-katex',text:'Find A - B',selectionType:'single',
+        options:[{index:0,text:'[[3,-3,4],[2,2,-4],[-7,0,4]]',input:{click(){clicks++;}}},{index:1,text:'Other',input:{click(){}}}]};
+    const ctx=vm.createContext({location,window:{location},document:{querySelector:()=>null},automation,setTimeout,
+        sleep:async()=>{},
+        updateAutomationUI(){},getAutomationContext:()=>({mode:'FULL',target:{id:'ccbp-learning-practice'}}),
+        getAutomationAdapter:()=>({id:'semantic-mcq',isComplete:()=>false}),automationPolicy:{canExecute:()=>true},
+        getAuthorizedQuestion:()=>question,normalizeAutomationText:value=>value.replace(/\s+/g,' ').trim(),
+        waitWhilePaused:async()=>automation.running,
+        requestPracticeAnswer:async()=>{
+            attempts++;
+            if(attempts===1)throw new Error('Question changed while requesting an answer. No answer was selected.');
+            return {data:{answer_verified:true,answer_agreement:true,
+                results:JSON.stringify([{type:'mcq',answer:'Option A: [[3,-3,4],[2,2,-4],[-7,0,4]]'}])}};
+        },
+        waitForOptionSelection:async()=>question,
+        waitForQuestionSubmit:async()=>({button:{}}),
+        submitPracticeAnswer:async()=>{submits++;automation.running=false;automation.state='COMPLETED';return true;},
+        stopAutomation:state=>{automation.running=false;automation.state=state;},
+    });
+    load(ctx,'    function isClassQuizRoute(','    let lastObservedAutomationUrl');
+    load(ctx,'    function hasSameQuestionOptions(','    function getAuthorizedQuestion(');
+    load(ctx,'    function answerIndexesFromResult(','    function updateAutomationUI(');
+    load(ctx,'    async function startPracticeAutomation(','    async function readMcqSnippetSnapshot(');
+    await ctx.startPracticeAutomation();
+    assert.equal(attempts,2);
+    assert.equal(clicks,1);
+    assert.equal(submits,1);
+    assert.equal(automation.state,'COMPLETED');
+});
+
+test('repeated question re-renders defer once and let the next question complete',async()=>{
+    const pathname='/default-question/practice/fixture/question';
+    const location={origin:'https://learning.ccbp.in',pathname,href:'https://learning.ccbp.in'+pathname};
+    const automation={running:true,runId:1,processed:new Set(),deferredQuestions:new Set()};
+    let attempts=0,deferred=0,clicks=0,index=0,submits=0;
+    const question={signature:'matrix-question',text:'Find A - B',selectionType:'single',
+        options:[{index:0,text:'[[1,2],[3,4]]',input:{click(){clicks++;}}}]};
+    const next={signature:'next-question',text:'What is 2 + 2?',selectionType:'single',
+        options:[{index:0,text:'4',input:{click(){clicks++;}}}]};
+    const ctx=vm.createContext({location,window:{location},document:{querySelector:()=>null},automation,setTimeout,
+        updateAutomationUI(){},getAutomationContext:()=>({mode:'FULL',target:{id:'ccbp-learning-practice'}}),
+        getAutomationAdapter:()=>({id:'semantic-mcq',isComplete:()=>false}),automationPolicy:{canExecute:()=>true},
+        getAuthorizedQuestion:()=>index?next:question,normalizeAutomationText:value=>value.replace(/\s+/g,' ').trim(),
+        waitWhilePaused:async()=>automation.running,
+        requestPracticeAnswer:async()=>{
+            attempts++;
+            if (!index) throw new Error('Question changed while requesting an answer. No answer was selected.');
+            return {data:{answer_verified:true,results:JSON.stringify([{type:'mcq',answer:'Option A: 4'}])}};
+        },
+        continueAfterUnverifiedQuestion:async()=>{deferred++;index=1;return true;},
+        answerIndexesFromResult:()=>[0],waitForOptionSelection:async()=>next,
+        waitForQuestionSubmit:async()=>({button:{}}),
+        submitPracticeAnswer:async()=>{submits++;automation.running=false;automation.state='COMPLETED';return true;},
+        stopAutomation:state=>{automation.running=false;automation.state=state;},
+    });
+    load(ctx,'    function isClassQuizRoute(','    let lastObservedAutomationUrl');
+    load(ctx,'    function hasSameQuestionOptions(','    function getAuthorizedQuestion(');
+    load(ctx,'    function answerIndexesFromResult(','    function updateAutomationUI(');
+    load(ctx,'    async function startPracticeAutomation(','    async function readMcqSnippetSnapshot(');
+    await ctx.startPracticeAutomation();
+    assert.equal(attempts,4);
+    assert.equal(deferred,1);
+    assert.equal(clicks,1);
+    assert.equal(submits,1);
+    assert.equal(automation.state,'COMPLETED');
+});

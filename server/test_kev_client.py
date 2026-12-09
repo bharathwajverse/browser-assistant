@@ -38,6 +38,9 @@ class KevClientConfigTests(unittest.TestCase):
 
 
 class KevClientRequestTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        kev_client._retry_after = ("", 0.0)
+
     async def test_disabled_client_makes_zero_http_calls(self):
         cfg = kev_client.KevConfig(api_url="", api_key="", model="kev-latest", confidence_threshold=0.75)
         with patch.object(kev_client.httpx, "AsyncClient") as client_cls:
@@ -96,6 +99,45 @@ class KevClientRequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.option_text, "4")
         self.assertAlmostEqual(res.confidence, 0.92)
         self.assertEqual(res.latency_ms, 42)
+
+    async def test_choice_rejects_confidence_from_a_different_option(self):
+        cfg = kev_client.KevConfig(api_url="http://127.0.0.1:8009", api_key="", model="kev-latest", confidence_threshold=0.75)
+        transport = httpx.MockTransport(lambda _request: httpx.Response(200, json={
+            "answers": {"mcq": {"type": "choice", "choice": "A", "probabilities": {"B": 0.99}}},
+        }))
+        result = await kev_client.classify_mcq(context="Q", question="Q", choices={"A": "one", "B": "two"},
+                                               config=cfg, transport=transport)
+        self.assertIsNone(result)
+
+    async def test_choice_rejects_out_of_range_confidence(self):
+        cfg = kev_client.KevConfig(api_url="http://127.0.0.1:8009", api_key="", model="kev-latest", confidence_threshold=0.75)
+        transport = httpx.MockTransport(lambda _request: httpx.Response(200, json={
+            "answers": {"mcq": {"type": "choice", "choice": "A", "confidence": 2.0}},
+        }))
+        result = await kev_client.classify_mcq(context="Q", question="Q", choices={"A": "one", "B": "two"},
+                                               config=cfg, transport=transport)
+        self.assertIsNone(result)
+
+    async def test_unreachable_kev_uses_short_cooldown_instead_of_delaying_every_question(self):
+        cfg = kev_client.KevConfig(api_url="http://127.0.0.1:8999", api_key="", model="kev-latest", confidence_threshold=0.75)
+        calls = 0
+
+        def unavailable(_request):
+            nonlocal calls
+            calls += 1
+            raise httpx.ConnectError("service unavailable")
+
+        clock = [100.0]
+        with patch.object(kev_client.time, "monotonic", side_effect=lambda: clock[0]):
+            transport = httpx.MockTransport(unavailable)
+            for _ in range(2):
+                self.assertIsNone(await kev_client.classify_mcq(
+                    context="Q", question="Q", choices={"A": "one"}, config=cfg, transport=transport))
+            self.assertEqual(calls, 1)
+            clock[0] = 131.0
+            self.assertIsNone(await kev_client.classify_mcq(
+                context="Q", question="Q", choices={"A": "one"}, config=cfg, transport=transport))
+            self.assertEqual(calls, 2)
 
     async def test_noul_classification_uses_noul_question_type(self):
         cfg = kev_client.KevConfig(
@@ -209,6 +251,51 @@ class KevClientRequestTests(unittest.IsolatedAsyncioTestCase):
             ))
         self.assertIn("groq", res["provider"].lower())
         groq.assert_awaited_once()
+
+    async def test_kev_verification_disagreement_falls_back_to_independent_groq_solve(self):
+        text = "Which HTTP method is idempotent?\nQuestion format: select one answer.\nA. POST\nB. PUT"
+        kev_hit = kev_client.KevChoiceResult(letter="A", option_text="POST", confidence=0.94, model="kev-latest")
+        primary = json.dumps([{"type": "mcq", "answer": "Option B: PUT"}])
+        verdict = json.dumps({"readable": True, "answers": [{"id": 1, "answer": "Option B: PUT"}]})
+
+        async def groq_reply(_messages, model=None, **_kwargs):
+            return primary if model == "primary" else verdict
+
+        with patch.object(main, "try_kev_mcq", AsyncMock(return_value=kev_hit)), \
+             patch.object(main, "try_groq", AsyncMock(side_effect=groq_reply)), \
+             patch.object(main, "TEXT_MODELS", ["primary", "verifier", "tie-breaker"]), \
+             patch.object(main, "_groq_disabled_until", 0.0):
+            main.clear_response_cache()
+            result = await main.solve_questions(main.PageContent(
+                text=text, url="https://example.test", practice_type="mcq", verify_answer=True,
+            ))
+        self.assertIn("groq", result["provider"])
+        self.assertTrue(result["answer_verified"])
+        self.assertEqual(json.loads(result["results"])[0]["answer"], "Option B: PUT")
+
+    async def test_kev_verifier_unavailable_falls_back_to_groq(self):
+        text = "Which HTTP method is idempotent?\nQuestion format: select one answer.\nA. POST\nB. PUT"
+        kev_hit = kev_client.KevChoiceResult(letter="B", option_text="PUT", confidence=0.94, model="kev-latest")
+        calls = {"primary": 0, "verifier": 0, "tie-breaker": 0}
+
+        async def groq_reply(_messages, model=None, **_kwargs):
+            calls[model] += 1
+            if calls[model] == 1:
+                raise RuntimeError("Verifier unavailable")
+            if model == "primary":
+                return json.dumps([{"type": "mcq", "answer": "Option B: PUT"}])
+            return json.dumps({"readable": True, "answers": [{"id": 1, "answer": "Option B: PUT"}]})
+
+        with patch.object(main, "try_kev_mcq", AsyncMock(return_value=kev_hit)), \
+             patch.object(main, "try_groq", AsyncMock(side_effect=groq_reply)), \
+             patch.object(main, "TEXT_MODELS", ["primary", "verifier", "tie-breaker"]), \
+             patch.object(main, "_groq_disabled_until", 0.0):
+            main.clear_response_cache()
+            result = await main.solve_questions(main.PageContent(
+                text=text, url="https://example.test", practice_type="mcq", verify_answer=True,
+            ))
+        self.assertIn("groq", result["provider"])
+        self.assertTrue(result["answer_verified"])
 
 
 if __name__ == "__main__":

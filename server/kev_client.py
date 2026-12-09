@@ -2,13 +2,16 @@
 
 from dataclasses import dataclass
 import logging
+import math
 import os
+import time
 
 import httpx
 
 from local_security import redact
 
 logger = logging.getLogger("browser-assistant")
+_retry_after: tuple[str, float] = ("", 0.0)
 
 
 @dataclass(frozen=True)
@@ -71,12 +74,18 @@ def _headers(config: KevConfig) -> dict[str, str]:
 def _extract_confidence(entry: dict, selected_key: str | None = None) -> float | None:
     raw_conf = entry.get("confidence")
     if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool):
-        return float(raw_conf)
+        value = float(raw_conf)
+        return value if math.isfinite(value) and 0.0 <= value <= 1.0 else None
     probs = entry.get("probabilities")
     if isinstance(probs, dict) and probs:
-        if selected_key is not None and isinstance(probs.get(selected_key), (int, float)):
-            return float(probs[selected_key])
-        numeric = [float(v) for v in probs.values() if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        if selected_key is not None:
+            value = probs.get(selected_key)
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                return None
+            value = float(value)
+            return value if math.isfinite(value) and 0.0 <= value <= 1.0 else None
+        numeric = [float(v) for v in probs.values() if isinstance(v, (int, float)) and not isinstance(v, bool)
+                   and math.isfinite(float(v)) and 0.0 <= float(v) <= 1.0]
         if numeric:
             return max(numeric)
     return None
@@ -88,7 +97,10 @@ async def _post_systemone(
     config: KevConfig,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict | None:
+    global _retry_after
     if not config.enabled:
+        return None
+    if _retry_after[0] == config.api_url and time.monotonic() < _retry_after[1]:
         return None
     secrets = [config.api_key] if config.api_key else []
     url = f"{config.api_url}/v1/systemone"
@@ -97,12 +109,15 @@ async def _post_systemone(
             response = await client.post(url, json=payload, headers=_headers(config))
         if response.status_code != 200:
             logger.info("Kev System One returned HTTP %s; falling back.", response.status_code)
+            _retry_after = (config.api_url, time.monotonic() + 30)
             return None
+        _retry_after = ("", 0.0)
         data = response.json()
         if not isinstance(data, dict) or data.get("truncated") is True:
             return None
         return data
     except Exception as exc:
+        _retry_after = (config.api_url, time.monotonic() + 30)
         logger.warning("Kev System One unavailable (%s); falling back.", redact(str(exc), secrets))
         return None
 

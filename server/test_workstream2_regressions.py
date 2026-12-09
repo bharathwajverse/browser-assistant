@@ -290,7 +290,7 @@ class Workstream2RegressionTests(unittest.IsolatedAsyncioTestCase):
              patch.object(main, "_groq_disabled_until", 0.0):
             await main.try_groq(
                 [{"role": "user", "content": "Return JSON: {\"ok\": true}"}],
-                model="qwen/qwen3.8-27b",
+                model="openai/gpt-oss-120b",
                 structured=True,
             )
         self.assertEqual(captured.get("response_format"), {"type": "json_object"})
@@ -339,7 +339,7 @@ class Workstream2RegressionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(json.loads(confirmed)[0]["answer"], "Option B: 4")
 
-    async def test_nonstrict_solve_returns_primary_bound_choice_when_verifiers_disagree(self):
+    async def test_nonstrict_solve_does_not_call_disputed_choice_verified(self):
         q = ("What will this code print?\nimport numpy as np\nu = np.array([9, 2, 6])\nprint(u[-1] + u[0])\n"
              "Question format: select one answer.\nA. 15\nB. 11\nC. 8\nD. Error")
 
@@ -363,11 +363,9 @@ class Workstream2RegressionTests(unittest.IsolatedAsyncioTestCase):
                 "verify_answer": True,
                 "require_answer_agreement": False,
             })
-        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.status_code, 422)
         body = resp.json()
-        self.assertTrue(body["answer_verified"])
-        self.assertFalse(body["answer_agreement"])
-        self.assertEqual(json.loads(body["results"])[0]["answer"], "Option A: 15")
+        self.assertEqual(body["detail"]["code"], "answer_unconfirmed")
 
 
 if __name__ == "__main__":

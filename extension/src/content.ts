@@ -1729,6 +1729,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         automation.pendingNavigation = false;
         automation.currentSignature = null;
         automation.processed.clear();
+        let changedQuestionRetries = 0;
         updateAutomationUI();
 
         while (automation.running && automation.runId === runId) {
@@ -1911,8 +1912,23 @@ function mountJournalCountdown(signal: AbortSignal) {
                 }
             } catch (error) {
                 if (!automation.running || automation.runId !== runId) break;
+                if (/question changed/i.test(error?.message || '')) {
+                    changedQuestionRetries++;
+                    await new Promise(resolve => setTimeout(resolve, 150));
+                    if (!automation.running || automation.runId !== runId) break;
+                    if (getAuthorizedQuestion() && changedQuestionRetries < 3) {
+                        automation.error = '';
+                        continue;
+                    }
+                    if (getAuthorizedQuestion() && await continueAfterUnverifiedQuestion(
+                        question, runId, 'The question kept changing while its answer was being checked.'
+                    )) {
+                        changedQuestionRetries = 0;
+                        continue;
+                    }
+                }
                 automation.error = error.message || 'Local AI server unavailable.';
-                if (['answer_unconfirmed', 'vision_unconfirmed', 'provider_budget_exhausted'].includes(error.code)) {
+                if (error.status === 422 || ['answer_unconfirmed', 'vision_unconfirmed', 'provider_budget_exhausted', 'code_review_unconfirmed'].includes(error.code)) {
                     if (requireClassQuizAgreement) {
                         automation.error = `${automation.error} no unconfirmed answer was submitted; review this question manually.`;
                         stopAutomation('PAUSED');
@@ -1926,6 +1942,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 break;
             }
             if (!automation.running || automation.runId !== runId || !response) break;
+            changedQuestionRetries = 0;
             automation.error = ''; automation.state = 'SOLVING'; updateAutomationUI();
             if (response.data?.answer_verified !== true) {
                 automation.error = 'Answer verification is required. Restart the updated Browser Assistant backend.';

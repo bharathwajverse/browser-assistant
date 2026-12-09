@@ -40,8 +40,7 @@ from vision_images import (compress_image_base64, unique_image_blocks, collect_i
                            multiple_choice_question, solve_linked_stack_choices, cross_check_multiple_choice, stack_reasoning_guidance, pseudocode_reasoning_guidance,
                            reading_response_constraints, free_response_question, sentence_rearrangement_requested, writing_constraints, review_written_answer, WRITING_INSTRUCTION,
                            sentence_rearrangement_question, SENTENCE_REARRANGEMENT_INSTRUCTION,
-                           VisionRateLimitError, VisionUnconfirmedError, displayed_single_choices,
-                           bind_displayed_choice, matrix_question, scalar_math_question)
+                           VisionRateLimitError, VisionUnconfirmedError, displayed_single_choices)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("browser-assistant")
@@ -512,7 +511,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.69", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.70", lifespan=lifespan)
 install_local_guards(app)
 
 
@@ -919,10 +918,7 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
         raise Exception("Groq client not configured — set GROQ_API_KEY in .env")
     use_model = model or GROQ_TEXT_MODEL
     review_options = _reasoning_options(use_model)
-    if (_review or structured) and (
-        "qwen" not in use_model.lower()
-        or any("json" in str(m.get("content", "")).lower() for m in messages)
-    ):
+    if (_review or structured) and "qwen" not in use_model.lower():
         review_options['response_format'] = {'type': 'json_object'}
 
     active_messages = messages
@@ -2431,30 +2427,12 @@ async def solve_questions(content: PageContent):
         except HTTPException:
             raise
         except Exception as exc:
-            if (isinstance(exc, VisionUnconfirmedError) and FAST_SCAN_MODE
-                    and ('could not agree' in str(exc).lower() or 'disagreed' in str(exc).lower())
-                    and not content.require_answer_agreement and not checkbox
-                    and not sentence and not writing and not ordering):
-                fallback_choices = displayed_single_choices(trimmed_text)
-                if fallback_choices and len(parsed_items) == 1 and parsed_items[0].get('type') == 'mcq':
-                    bound_letter = bind_displayed_choice(
-                        parsed_items[0].get('answer'),
-                        fallback_choices,
-                        matrix_math=bool(matrix_question(messages)),
-                        scalar_math=scalar_math_question(trimmed_text),
-                    )
-                    if bound_letter is not None:
-                        parsed_items[0]['answer'] = f"Option {bound_letter}: {fallback_choices[bound_letter]}"
-                        logger.warning(
-                            "Non-strict cross-check unconfirmed (%s); returning primary bound option %s from %s.",
-                            exc, bound_letter, source_model,
-                        )
-                        return json.dumps(parsed_items, ensure_ascii=False), True
             if isinstance(exc, VisionUnconfirmedError):
                 message = str(exc)
             else:
                 message = 'An independent solve was unavailable.'
-            raise HTTPException(422, detail={'code': 'answer_unconfirmed', 'message': message}) from exc
+            reason = 'disagreement' if isinstance(exc, VisionUnconfirmedError) and re.search(r'disagree|could not agree', message, re.I) else 'unconfirmed'
+            raise HTTPException(422, detail={'code': 'answer_unconfirmed', 'reason': reason, 'message': message}) from exc
         return checked, True
 
     single_choices = displayed_single_choices(trimmed_text) if not require_code else {}
@@ -2485,20 +2463,23 @@ async def solve_questions(content: PageContent):
                 return payload
             try:
                 checked, verified = await confirm_answers(kev_cleaned, f"kev:{kev_hit.model}")
-                payload = {
-                    "results": checked,
-                    "provider": f"kev ({kev_hit.model}) [cross-checked]" if verified else f"kev ({kev_hit.model})",
-                    "language": language,
-                    "answer_verified": verified,
-                    "answer_agreement": False,
-                    "selection_set_verified": False,
-                    "code_reviewed": False,
-                }
-                if solve_cache_key is not None:
-                    _cache_set(solve_cache_key, payload)
-                return payload
-            except HTTPException:
-                raise
+                if json.loads(checked)[0]['answer'] == json.loads(kev_cleaned)[0]['answer']:
+                    payload = {
+                        "results": checked,
+                        "provider": f"kev ({kev_hit.model}) [cross-checked]" if verified else f"kev ({kev_hit.model})",
+                        "language": language,
+                        "answer_verified": verified,
+                        "answer_agreement": False,
+                        "selection_set_verified": False,
+                        "code_reviewed": False,
+                    }
+                    if solve_cache_key is not None:
+                        _cache_set(solve_cache_key, payload)
+                    return payload
+                logger.info("Kev choice was not confirmed; trying the text solver.")
+            except HTTPException as exc:
+                if not isinstance(exc.detail, dict) or exc.detail.get('code') != 'answer_unconfirmed':
+                    raise
             except Exception:
                 pass
 

@@ -1,3 +1,10 @@
+# 2.9.70
+
+- Keep disputed MCQ answers unverified, let Groq take over when Kev's answer or verifier fails, and avoid repeated delays when a configured Kev service is unavailable.
+- Validate Kev confidence against the selected option, bound repeated question-change recovery, and avoid repeating identical independent disagreements.
+- Omit `response_format={"type": "json_object"}` on Qwen (`qwen/qwen3.8-27b`) requests so Groq never fails verification with `400 Bad Request` (`json_validate_failed`), eliminating cascading `422` errors.
+- Recover cleanly when a page re-renders (`Question changed while requesting an answer`) during sequential QA automation by re-reading and continuing on the current question instead of halting with `ERROR`, and route `code_review_unconfirmed` / HTTP `422` errors cleanly through `continueAfterUnverifiedQuestion` on non-classroom practice routes.
+
 # 2.9.69
 
 - Expand KaTeX/MathML and Unicode superscript/subscript normalization (`⁰-⁹`, `₀-₉`, `\frac`, `\sqrt`, `\leq`/`\geq`/`\neq`, and brace/caret-insensitive `loose_math_key`) in `bind_displayed_choice` so formula MCQs like `T_n = a \times r^{n-1}` vs `Tn = a × rn−1` bind reliably without weakening cross-option mismatch checks.
