@@ -1,3 +1,15 @@
+# 2.9.69
+
+- Expand KaTeX/MathML and Unicode superscript/subscript normalization (`⁰-⁹`, `₀-₉`, `\frac`, `\sqrt`, `\leq`/`\geq`/`\neq`, and brace/caret-insensitive `loose_math_key`) in `bind_displayed_choice` so formula MCQs like `T_n = a \times r^{n-1}` vs `Tn = a × rn−1` bind reliably without weakening cross-option mismatch checks.
+- Preserve line breaks inside `<pre>`, multi-line `<code>`, and editor blocks in `automation-policy.ts` (`textOf`) so Python/NumPy MCQ prompts keep valid indentation and newlines.
+- Add regression tests in `server/test_ccbp_consensus_regressions.py` and `extension/ccbp-code-newlines.test.cts`.
+
+# 2.9.68
+
+- Add KaTeX / MathML operator normalization (`\times`, `\cdot`, `×`, `−`, `^{...}`, `_{...}`, `$`) to `bind_displayed_choice` so math formula options match reliably.
+- Accept 2-of-3 tie-breaker agreement on either the first or second candidate in `cross_check_text_answers`.
+- In `FAST_SCAN_MODE`, return the primary bound option on non-strict (`require_answer_agreement=False`) single-choice MCQs when secondary verifiers disagree instead of stopping automation with HTTP 422.
+
 # 2.9.67
 
 - Restore the third independent text model for MCQ verification, allowing a tie-break when the primary and verifier disagree instead of returning avoidable 422 responses.

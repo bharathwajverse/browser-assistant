@@ -256,7 +256,7 @@ class Workstream2RegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(confirmed, primary)
         tie.assert_awaited_once()
 
-        tie_fail = AsyncMock(return_value=wrong_verdict)
+        tie_fail = AsyncMock(return_value=json.dumps({"readable": True, "answers": [{"id": 1, "answer": "Option C: 5"}]}))
         with self.assertRaises(vision_images.VisionUnconfirmedError):
             await vision_images.cross_check_text_answers([], primary, checker, question_text=q, require_agreement=True, tie_breaker=tie_fail)
 
@@ -315,6 +315,59 @@ class Workstream2RegressionTests(unittest.IsolatedAsyncioTestCase):
                 matrix_math=False,
             )
         )
+
+    def test_bind_displayed_choice_matches_katex_math_operators(self):
+        choices = {
+            "A": "T_n = a + (n - 1)d",
+            "B": r"T_n = a \times r^{n-1}",
+            "C": "T_n = 1 / [a + (n - 1)d]",
+            "D": "T_n = a / r^n",
+        }
+        self.assertEqual(
+            vision_images.bind_displayed_choice("Option B: T_n = a * r^(n-1)", choices, matrix_math=False),
+            "B",
+        )
+
+    async def test_tie_breaker_accepts_two_of_three_agreement_on_second_choice(self):
+        q = ("What is 2 + 2?\nQuestion format: select one answer.\nA. 3\nB. 4\nC. 5\nD. 6")
+        primary = json.dumps([{"type": "mcq", "answer": "Option A: 3"}])
+        second_verdict = json.dumps({"readable": True, "answers": [{"id": 1, "answer": "Option B: 4"}]})
+        checker = AsyncMock(return_value=second_verdict)
+        tie = AsyncMock(return_value=second_verdict)
+        confirmed = await vision_images.cross_check_text_answers(
+            [], primary, checker, question_text=q, require_agreement=True, tie_breaker=tie
+        )
+        self.assertEqual(json.loads(confirmed)[0]["answer"], "Option B: 4")
+
+    async def test_nonstrict_solve_returns_primary_bound_choice_when_verifiers_disagree(self):
+        q = ("What will this code print?\nimport numpy as np\nu = np.array([9, 2, 6])\nprint(u[-1] + u[0])\n"
+             "Question format: select one answer.\nA. 15\nB. 11\nC. 8\nD. Error")
+
+        async def groq_mock(_messages, model=None, **_kwargs):
+            if model == "openai/gpt-oss-120b":
+                return json.dumps([{"type": "mcq", "question": "What will this code print?", "reasoning": "6+9=15", "answer": "Option A: 15"}])
+            if model == "openai/gpt-oss-20b":
+                return json.dumps({"readable": True, "answers": [{"id": 1, "answer": "Option B: 11"}]})
+            return json.dumps({"readable": True, "answers": [{"id": 1, "answer": "Option C: 8"}]})
+
+        with patch.object(main, "try_groq", groq_mock), \
+             patch.object(main, "TEXT_MODELS", ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]), \
+             patch.object(main, "FAST_SCAN_MODE", True), \
+             patch.object(main, "_groq_clients", [object()]), \
+             patch.object(main, "_groq_disabled_until", 0.0):
+            client = TestClient(main.app)
+            resp = client.post("/solve", json={
+                "text": q,
+                "url": "https://learning.ccbp.in/default-question/practice/test",
+                "practice_type": "mcq",
+                "verify_answer": True,
+                "require_answer_agreement": False,
+            })
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body["answer_verified"])
+        self.assertFalse(body["answer_agreement"])
+        self.assertEqual(json.loads(body["results"])[0]["answer"], "Option A: 15")
 
 
 if __name__ == "__main__":

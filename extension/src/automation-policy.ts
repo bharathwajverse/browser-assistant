@@ -244,8 +244,25 @@
                     if (typeof source === 'string') block.textContent = '\n' + source + '\n';
                 });
                 clone.querySelectorAll('.ace_gutter,.line-numbers,.line-numbers-rows,.linenumber,.margin-view-overlays,script,style').forEach(node => node.remove());
-                const value = clone.textContent || '';
-                return preserveLines ? value.replace(/\r\n?/g, '\n').trim() : value.replace(/\s+/g, ' ').trim();
+                if (preserveLines) {
+                    return (clone.textContent || '').replace(/\r\n?/g, '\n').trim();
+                }
+                const preservedBlocks = [];
+                for (const block of clone.querySelectorAll('pre,code,.ace_editor,.CodeMirror,.monaco-editor')) {
+                    if (block.parentElement?.closest('pre,code,.ace_editor,.CodeMirror,.monaco-editor')) continue;
+                    block.querySelectorAll('br').forEach(br => br.replaceWith(doc.createTextNode('\n')));
+                    const raw = (block.textContent || '').replace(/\r\n?/g, '\n');
+                    if (block.matches('pre,.ace_editor,.CodeMirror,.monaco-editor') || raw.includes('\n')) {
+                        const token = `__BA_CODE_BLOCK_${preservedBlocks.length}__`;
+                        preservedBlocks.push(raw.trimEnd());
+                        block.replaceWith(doc.createTextNode(` ${token} `));
+                    }
+                }
+                let value = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+                preservedBlocks.forEach((code, index) => {
+                    value = value.replace(new RegExp(`\\s*__BA_CODE_BLOCK_${index}__\\s*`), `\n${code.replace(/^\n+/, '')}\n`);
+                });
+                return value.trim();
             };
             const optionIdentity = element => {
                 if (!element) return '';

@@ -1045,6 +1045,41 @@ def bind_displayed_choice(value, choices, *, matrix_math, scalar_math=False):
     def compact_key(text):
         return re.sub(r'\s+', ' ', soft_key(text)).strip()
 
+    _SUPERSCRIPT_MAP = str.maketrans('⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ', '0123456789+-ni')
+    _SUBSCRIPT_MAP = str.maketrans('₀₁₂₃₄₅₆₇₈₉₊₋ₙᵢ', '0123456789+-ni')
+
+    def _normalize_unicode_scripts(text):
+        text = re.sub(r'[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ]+', lambda m: '^(' + m.group(0).translate(_SUPERSCRIPT_MAP) + ')', text)
+        text = re.sub(r'[₀₁₂₃₄₅₆₇₈₉₊₋ₙᵢ]+', lambda m: '_(' + m.group(0).translate(_SUBSCRIPT_MAP) + ')', text)
+        return text
+
+    def math_key(text):
+        cleaned = _normalize_unicode_scripts(compact_key(text).replace('$', ''))
+        cleaned = re.sub(r'\\(?:left|right)\b', '', cleaned)
+        cleaned = re.sub(r'\\frac\s*\{([^}]+)\}\s*\{([^}]+)\}', r'(\1)/(\2)', cleaned)
+        cleaned = re.sub(r'\\sqrt\s*\{([^}]+)\}', r'sqrt(\1)', cleaned)
+        cleaned = re.sub(r'\\(?:times|cdot)\b|[×·]', '*', cleaned)
+        cleaned = re.sub(r'\\div\b|÷', '/', cleaned)
+        cleaned = re.sub(r'\\(?:leq|le)\b|≤', '<=', cleaned)
+        cleaned = re.sub(r'\\(?:geq|ge)\b|≥', '>=', cleaned)
+        cleaned = re.sub(r'\\(?:neq|ne)\b|≠', '!=', cleaned)
+        cleaned = re.sub(r'\\approx\b|≈', '~=', cleaned)
+        cleaned = re.sub(r'\\(?:infty)\b|∞', 'inf', cleaned)
+        for cmd, sym in (('pi', 'π'), ('theta', 'θ'), ('alpha', 'α'), ('beta', 'β'), ('gamma', 'γ'), ('delta', 'δ'), ('lambda', 'λ'), ('sigma', 'σ'), ('omega', 'ω')):
+            cleaned = re.sub(rf'\\{cmd}\b|{sym}', cmd, cleaned)
+        cleaned = cleaned.replace('−', '-').replace('–', '-')
+        cleaned = re.sub(r'([_^])\{([^}]+)\}', r'\1(\2)', cleaned)
+        cleaned = re.sub(r'\\(?:mathrm|text|mathbf|mathit)\{([^}]+)\}', r'\1', cleaned)
+        cleaned = re.sub(r'\s+', '', cleaned).lower()
+        return cleaned
+
+    def loose_math_key(text):
+        cleaned = math_key(text)
+        # Strip ^, _, braces, and parens around subscripts/exponents so
+        # `T_n = a * r^{n-1}` and `Tn = a * rn-1` produce the same canonical key.
+        cleaned = re.sub(r'[_^{}()]', '', cleaned)
+        return cleaned
+
     parsed_choices = [scalar_option_value(body) for body in choices.values()] if scalar_math else []
     units = {parsed[1] for parsed in parsed_choices if parsed is not None}
     shared_unit = next(iter(units)) if len(units) == 1 and all(parsed is not None for parsed in parsed_choices) else None
@@ -1075,6 +1110,16 @@ def bind_displayed_choice(value, choices, *, matrix_math, scalar_math=False):
             other == letter or compact_key(opt) != target_compact for other, opt in choices.items()
         ):
             return letter
+        target_math = math_key(body)
+        if target_math and math_key(choices[letter]) == target_math and all(
+            other == letter or math_key(opt) != target_math for other, opt in choices.items()
+        ):
+            return letter
+        target_loose_math = loose_math_key(body)
+        if target_loose_math and loose_math_key(choices[letter]) == target_loose_math and all(
+            other == letter or loose_math_key(opt) != target_loose_math for other, opt in choices.items()
+        ):
+            return letter
         return None
     matches = [letter for letter, body in choices.items() if equivalent(answer, body)]
     if not matches:
@@ -1085,6 +1130,14 @@ def bind_displayed_choice(value, choices, *, matrix_math, scalar_math=False):
         target_compact = compact_key(answer)
         if target_compact:
             matches = [letter for letter, body in choices.items() if compact_key(body) == target_compact]
+    if not matches:
+        target_math = math_key(answer)
+        if target_math:
+            matches = [letter for letter, body in choices.items() if math_key(body) == target_math]
+    if not matches:
+        target_loose_math = loose_math_key(answer)
+        if target_loose_math:
+            matches = [letter for letter, body in choices.items() if loose_math_key(body) == target_loose_math]
     letter_only = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]?', answer, re.I)
     if letter_only and letter_only[1].upper() in choices:
         matches.append(letter_only[1].upper())
@@ -1327,6 +1380,10 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
                 if tie_current is not None and tie_current == first:
                     items[0]['answer'] = f'Option {first}: {choices[first]}'
                     return json.dumps(items, ensure_ascii=False)
+                if tie_current is not None and tie_current == current:
+                    items[0].pop('reasoning', None)
+                    items[0]['answer'] = f'Option {current}: {choices[current]}'
+                    return json.dumps(items, ensure_ascii=False)
             raise VisionUnconfirmedError('The independent solves disagreed on the quiz answer. Review this question before submitting.')
         if current is not None and (current == first or current == previous):
             if step_count:
@@ -1366,6 +1423,8 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
         raise VisionUnconfirmedError('The independent checks could not confirm a complete order for the displayed steps.')
     if free_response:
         raise VisionUnconfirmedError('The independent checks could not confirm the exact value to enter.')
+    if choices and previous is None and current is None:
+        raise VisionUnconfirmedError('An independent solve could not confirm a valid displayed option.')
     raise VisionUnconfirmedError('The independent solves could not agree on the answer for this blank.' if constraints
                                  else 'The independent solves could not agree on the displayed answer.')
 

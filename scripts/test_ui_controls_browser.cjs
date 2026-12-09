@@ -87,9 +87,23 @@ test('all UI buttons, inputs, tabs, copy/reasoning, detached controls, popup, an
                     if (body.url?.includes('slow-pause')) {
                         await new Promise(resolve => setTimeout(resolve, 600));
                     }
+                    if (globalThis.uiAuditState.solveFailuresRemaining > 0) {
+                        const mode = globalThis.uiAuditState.solveFailureQueue.shift();
+                        globalThis.uiAuditState.solveFailuresRemaining--;
+                        if (mode === '429') {
+                            return Response.json({detail: {code: 'groq_cooldown', message: 'Cooling down', retry_after_seconds: 1}}, {status: 429});
+                        }
+                        if (mode === '422_budget') {
+                            return Response.json({detail: {code: 'provider_budget_exhausted', message: 'Retry the current question.'}}, {status: 422});
+                        }
+                    }
+                    const text = String(body.text || '');
+                    let answer = 'Option C: 13';
+                    if (text.includes('FIFO')) answer = 'Option B: Queue';
+                    else if (text.includes('9 × 5') || text.includes('9 x 5')) answer = 'Option B: 45';
                     return Response.json({
                         answer_verified: true, answer_agreement: true, provider: 'groq [verified]',
-                        results: JSON.stringify([{type: 'mcq', question: 'What is 6 + 7?', answer: 'Option C: 13', reasoning: '6 + 7 = 13'}]),
+                        results: JSON.stringify([{type: 'mcq', question: text.split('\n')[0], answer, reasoning: 'Verified fixture answer'}]),
                     });
                 }
                 if (url.pathname === '/history' && method === 'POST') return Response.json({id: 1}, {status: 201});
@@ -359,6 +373,26 @@ test('all UI buttons, inputs, tabs, copy/reasoning, detached controls, popup, an
             assert.ok(await history.locator('#automation-history-list li').count() >= 1, 'successful automation list still renders');
             assert.equal(await history.locator('#history-clear').isDisabled(), true, 'clear remains disabled when /history failed');
             await history.close();
+        });
+
+        await t.test('Sequential QA automation recovers from 429 groq_cooldown and 422 provider_budget_exhausted across a multi-question quiz', async () => {
+            await worker.evaluate(() => {
+                globalThis.uiAuditState.solveFailureQueue = ['429', '422_budget'];
+                globalThis.uiAuditState.solveFailuresRemaining = 2;
+            });
+            const seqPage = await context.newPage();
+            await seqPage.goto(practiceUrl);
+            await seqPage.locator('#assistant-trigger').click();
+            await seqPage.locator('#assistant-panel').waitFor();
+            await seqPage.locator('#mode-qa').click();
+            await seqPage.locator('#assistant-auto-start-btn').click();
+            await eventually(
+                () => seqPage.locator('#assistant-automation-state').textContent().then(s => s === 'COMPLETED'),
+                'Sequential quiz must recover from 429 + 422 provider_budget_exhausted and complete all 3 questions',
+                15000,
+            );
+            assert.match(await seqPage.locator('#assistant-panel').textContent(), /Completed:\s*3/i);
+            await seqPage.close();
         });
     } finally {
         await context.close();

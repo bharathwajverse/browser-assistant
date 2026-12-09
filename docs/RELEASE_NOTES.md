@@ -1,3 +1,11 @@
+# Browser Assistant 2.9.69
+
+- **CCBP KaTeX/Unicode & Python/NumPy MCQ Consensus**: Expands `bind_displayed_choice` with Unicode superscript/subscript and LaTeX `loose_math_key` normalization (preserving cross-option conflict rejection), preserves newlines inside `<pre>` and multi-line `<code>` blocks in `automation-policy.ts` (`textOf`), and adds regression tests in `server/test_ccbp_consensus_regressions.py` and `extension/ccbp-code-newlines.test.cts`.
+
+# Browser Assistant 2.9.68
+
+- **Eliminate Avoidable 422 Stops on Practice MCQs**: Normalizes KaTeX/Unicode math operators in `bind_displayed_choice`, accepts 2-of-3 tie-breaker agreement on either candidate in `cross_check_text_answers`, and returns the primary bound option cleanly in `FAST_SCAN_MODE` on non-strict (`require_answer_agreement=False`) single-choice MCQs instead of halting on HTTP 422.
+
 # Browser Assistant 2.9.67
 
 - **MCQ Queue Reliability**: Restores Qwen as a third independent text model for tie-breaking, retries transient `answer_unconfirmed` and `vision_unconfirmed` once against the unchanged question, and avoids duplicate requests when a screenshot needs more context. A question still waits for review if its answer cannot be confirmed; no unverified answer is submitted.

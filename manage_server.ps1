@@ -217,7 +217,7 @@ function Show-Status {
 
 function Install-AutoStartTask {
     Write-Host "[+] Configuring Windows Task Scheduler autostart for Browser Assistant..." -ForegroundColor Cyan
-
+    
     $vbsPath = Join-Path $scriptDir "silent_start.vbs"
     if (-not (Test-Path $vbsPath)) {
         Write-Error "silent_start.vbs not found at $vbsPath"
@@ -277,7 +277,7 @@ function Install-AutoStartTask {
 function Uninstall-AutoStartTask {
     Write-Host "[*] Removing Windows Task Scheduler task: $taskName..." -ForegroundColor Cyan
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-
+    
     $startupFolder = [System.Environment]::GetFolderPath('Startup')
     $oldLnk = Join-Path $startupFolder "Browser Assistant AutoStart.lnk"
     if (Test-Path $oldLnk) {

@@ -40,7 +40,8 @@ from vision_images import (compress_image_base64, unique_image_blocks, collect_i
                            multiple_choice_question, solve_linked_stack_choices, cross_check_multiple_choice, stack_reasoning_guidance, pseudocode_reasoning_guidance,
                            reading_response_constraints, free_response_question, sentence_rearrangement_requested, writing_constraints, review_written_answer, WRITING_INSTRUCTION,
                            sentence_rearrangement_question, SENTENCE_REARRANGEMENT_INSTRUCTION,
-                           VisionRateLimitError, VisionUnconfirmedError, displayed_single_choices)
+                           VisionRateLimitError, VisionUnconfirmedError, displayed_single_choices,
+                           bind_displayed_choice, matrix_question, scalar_math_question)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("browser-assistant")
@@ -511,7 +512,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.67", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.69", lifespan=lifespan)
 install_local_guards(app)
 
 
@@ -2430,6 +2431,25 @@ async def solve_questions(content: PageContent):
         except HTTPException:
             raise
         except Exception as exc:
+            if (isinstance(exc, VisionUnconfirmedError) and FAST_SCAN_MODE
+                    and ('could not agree' in str(exc).lower() or 'disagreed' in str(exc).lower())
+                    and not content.require_answer_agreement and not checkbox
+                    and not sentence and not writing and not ordering):
+                fallback_choices = displayed_single_choices(trimmed_text)
+                if fallback_choices and len(parsed_items) == 1 and parsed_items[0].get('type') == 'mcq':
+                    bound_letter = bind_displayed_choice(
+                        parsed_items[0].get('answer'),
+                        fallback_choices,
+                        matrix_math=bool(matrix_question(messages)),
+                        scalar_math=scalar_math_question(trimmed_text),
+                    )
+                    if bound_letter is not None:
+                        parsed_items[0]['answer'] = f"Option {bound_letter}: {fallback_choices[bound_letter]}"
+                        logger.warning(
+                            "Non-strict cross-check unconfirmed (%s); returning primary bound option %s from %s.",
+                            exc, bound_letter, source_model,
+                        )
+                        return json.dumps(parsed_items, ensure_ascii=False), True
             if isinstance(exc, VisionUnconfirmedError):
                 message = str(exc)
             else:
