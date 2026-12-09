@@ -112,3 +112,44 @@ test('error formatting retains validation details and redacts credentials',()=>{
     assert.match(helper.failure({status:422,data:{detail:[{msg:'Question too large'}]}}).message,/Question too large/);
     assert.doesNotMatch(helper.failure({data:{detail:'API key gsk_exampleSecret'}}).message,/gsk_exampleSecret/);
 });
+test('422 provider_budget_exhausted retries once cleanly',async()=>{
+    let calls=0;
+    const response=await setup().run(options(async()=>{
+        calls++;
+        if (calls===1) return {ok:false,status:422,data:{detail:{code:'provider_budget_exhausted',message:'Retry the current question.'}}};
+        return success;
+    }));
+    assert.equal(response,success);
+    assert.equal(calls,2);
+});
+for (const code of ['answer_unconfirmed','vision_unconfirmed']) test(`422 ${code} gets one fresh solve before review`,async()=>{
+    let calls=0;
+    const rejected={ok:false,status:422,data:{detail:{code,message:'Independent verification was unavailable'}}};
+    const result=await setup().run(options(async()=>++calls===1?rejected:success));
+    assert.equal(result,success);
+    assert.equal(calls,2);
+    calls=0;
+    await assert.rejects(setup().run(options(async()=>{calls++;return rejected;})),/HTTP 422/);
+    assert.equal(calls,2);
+});
+test('incomplete screenshot context is sent for review without a duplicate solve',async()=>{
+    let calls=0;
+    await assert.rejects(setup().run(options(async()=>{
+        calls++;
+        return {ok:false,status:422,data:{detail:{code:'vision_unconfirmed',reason:'incomplete_context',action:'capture_complete_question',
+            message:'Capture the complete question'}}};
+    })),/Capture the complete question/);
+    assert.equal(calls,1);
+});
+test('429 groq_cooldown retries across cooldown waits without burning normal attempts',async()=>{
+    let calls=0;
+    const sleeps=[];
+    const response=await setup().run(options(async()=>{
+        calls++;
+        if (calls<=3) return {ok:false,status:429,data:{detail:{code:'groq_cooldown',message:'Cooling down',retry_after_seconds:2}}};
+        return success;
+    },{sleep:async(ms)=>{sleeps.push(ms);}}));
+    assert.equal(response,success);
+    assert.equal(calls,4);
+    assert.ok(sleeps.length>=3);
+});

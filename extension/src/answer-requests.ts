@@ -9,10 +9,14 @@
         const error=new Error(`${response?.status ? `HTTP ${response.status}: ` : ''}${message}`) as Error & {
             status?: number;
             code?: string;
+            reason?: string;
+            action?: string;
             retryAfterMs?: number;
         };
         error.status=response?.status;
         error.code=detail?.code;
+        error.reason=detail?.reason;
+        error.action=detail?.action;
         const seconds=detail?.retry_after_seconds;
         if (error.status===429 && Number.isFinite(seconds) && seconds>0) {
             error.retryAfterMs=seconds*1000;
@@ -20,9 +24,13 @@
         return error;
     }
     function temporary(error) {
-        if (error.code==='vision_request_too_large') return false;
-        // Retry exhausted vision keys only after their explicit cooldown expires.
-        if (error.code==='vision_rate_limited') return Number.isFinite(error.retryAfterMs) && error.retryAfterMs>0;
+        if (error.code==='vision_request_too_large'
+            || ['capture_complete_question','clarify_question','review_writing'].includes(error.action)) return false;
+        // Retry exhausted provider/vision keys only after their explicit cooldown expires.
+        if (error.code==='vision_rate_limited' || error.code==='groq_cooldown') {
+            return Number.isFinite(error.retryAfterMs) && error.retryAfterMs>0;
+        }
+        if (['provider_budget_exhausted','answer_unconfirmed','vision_unconfirmed'].includes(error.code)) return true;
         const text=error?.message || '';
         if (/access denied|forbidden|unauthorized|invalid.api.key|not configured|validation|not.support|model.*(?:not found|not exist)|illustration changed|question changed|context invalidated|extension was reloaded|no readable|unparseable/i.test(text)) return false;
         if (error.status) return [408,425,429,500,502,503,504].includes(error.status);
@@ -30,7 +38,9 @@
     }
     async function run({request,active,current,ready,onRetry,sleep}) {
         let attempts=3;
-        let visionWaits=0;
+        let rateLimitWaits=0;
+        let budgetRetries=0;
+        let verificationRetries=0;
         for (let attempt=1;attempt<=attempts;attempt++) {
             if (!active() || !(await ready()) || !active()) return null;
             if (!current()) throw new Error('Question changed while requesting an answer. No answer was selected.');
@@ -42,9 +52,18 @@
                 return response;
             } catch (error) {
                 if (!active()) return null;
-                if (error.code==='vision_rate_limited' && Number.isFinite(error.retryAfterMs)
-                    && error.retryAfterMs>0 && error.retryAfterMs<=60_000 && visionWaits<2) {
-                    visionWaits++;
+                const verificationFailure=['answer_unconfirmed','vision_unconfirmed'].includes(error.code);
+                if (verificationFailure && verificationRetries>=1) throw error;
+                if ((error.status===429 || error.code==='vision_rate_limited' || error.code==='groq_cooldown')
+                    && Number.isFinite(error.retryAfterMs) && error.retryAfterMs>0 && error.retryAfterMs<=60_000
+                    && rateLimitWaits<3) {
+                    rateLimitWaits++;
+                    attempts++;
+                } else if (error.code==='provider_budget_exhausted' && budgetRetries<1) {
+                    budgetRetries++;
+                    attempts++;
+                } else if (verificationFailure) {
+                    verificationRetries++;
                     attempts++;
                 }
                 if (attempt>=attempts || !temporary(error) || error.retryAfterMs>300_000) throw error;

@@ -19,6 +19,7 @@ from PIL import Image
 
 import journal as journal_module
 import main
+import vision_images
 from vision_images import collect_image_evidence, displayed_single_choices
 
 
@@ -223,6 +224,97 @@ class Workstream2RegressionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertGreaterEqual(rows[0][1], 0)
                 self.assertEqual(rows[0][2], "openai/gpt-oss-120b")
                 self.assertEqual((rows[0][3], rows[0][4], rows[0][5], rows[0][6]), (11, 7, 200, None))
+
+    async def test_429_tpm_message_rotates_keys_instead_of_raising_413(self):
+        class RateLimitTpmError(Exception):
+            status_code = 429
+
+        def fail_tpm(**_kwargs):
+            raise RateLimitTpmError("Error code: 429 - Rate limit reached for model on tokens per minute (TPM): Limit 8000, Used 5000, Requested 4500. Please try again in 2s.")
+
+        ok_resp = SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content='[{"type":"mcq","answer":"Option B: 4"}]'))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+        )
+        c1 = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=fail_tpm))))
+        c2 = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=ok_resp))))
+        with patch.object(main, "_groq_clients", [c1, c2]), \
+             patch.object(main, "_groq_key_cooldowns", {}), \
+             patch.object(main, "_groq_key_index", 0), \
+             patch.object(main, "_groq_disabled_until", 0.0):
+            out = await main.try_groq([{"role": "user", "content": "2+2?"}], model="openai/gpt-oss-120b")
+        self.assertIn("Option B: 4", out)
+
+    async def test_strict_text_verification_uses_third_model_tie_breaker(self):
+        q = ("What is 2 + 2?\nQuestion format: select one answer.\nA. 3\nB. 4\nC. 5\nD. 6")
+        primary = json.dumps([{"type": "mcq", "answer": "Option B: 4"}])
+        wrong_verdict = json.dumps({"readable": True, "answers": [{"id": 1, "answer": "Option A: 3"}]})
+        tie_verdict = json.dumps({"readable": True, "answers": [{"id": 1, "answer": "Option B: 4"}]})
+        checker = AsyncMock(return_value=wrong_verdict)
+        tie = AsyncMock(return_value=tie_verdict)
+        confirmed = await vision_images.cross_check_text_answers([], primary, checker, question_text=q, require_agreement=True, tie_breaker=tie)
+        self.assertEqual(confirmed, primary)
+        tie.assert_awaited_once()
+
+        tie_fail = AsyncMock(return_value=wrong_verdict)
+        with self.assertRaises(vision_images.VisionUnconfirmedError):
+            await vision_images.cross_check_text_answers([], primary, checker, question_text=q, require_agreement=True, tie_breaker=tie_fail)
+
+    async def test_try_groq_omits_json_response_format_when_messages_lack_json(self):
+        captured = {}
+
+        def ok_create(**kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content="Plain explanation"))],
+                usage=SimpleNamespace(prompt_tokens=8, completion_tokens=4),
+            )
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=ok_create)))
+        with patch.object(main, "_groq_clients", [client]), \
+             patch.object(main, "_groq_key_cooldowns", {}), \
+             patch.object(main, "_groq_key_index", 0), \
+             patch.object(main, "_groq_disabled_until", 0.0):
+            out = await main.try_groq(
+                [{"role": "user", "content": "Explain binary search briefly."}],
+                model="qwen/qwen3.8-27b",
+                structured=True,
+            )
+        self.assertEqual(out, "Plain explanation")
+        self.assertNotIn("response_format", captured)
+
+        captured.clear()
+        with patch.object(main, "_groq_clients", [client]), \
+             patch.object(main, "_groq_key_cooldowns", {}), \
+             patch.object(main, "_groq_key_index", 0), \
+             patch.object(main, "_groq_disabled_until", 0.0):
+            await main.try_groq(
+                [{"role": "user", "content": "Return JSON: {\"ok\": true}"}],
+                model="qwen/qwen3.8-27b",
+                structured=True,
+            )
+        self.assertEqual(captured.get("response_format"), {"type": "json_object"})
+
+    def test_bind_displayed_choice_matches_collapsed_multiline_code_option(self):
+        choices = {
+            "A": "for i in range(2):\n    print(i)",
+            "B": "for i in range(1, 3):\n    print(i)",
+        }
+        self.assertEqual(
+            vision_images.bind_displayed_choice(
+                "Option B: for i in range(1, 3): print(i)",
+                choices,
+                matrix_math=False,
+            ),
+            "B",
+        )
+        self.assertIsNone(
+            vision_images.bind_displayed_choice(
+                "Option A: for i in range(1, 3): print(i)",
+                choices,
+                matrix_math=False,
+            )
+        )
 
 
 if __name__ == "__main__":

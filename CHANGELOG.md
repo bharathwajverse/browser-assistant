@@ -1,3 +1,15 @@
+# 2.9.67
+
+- Restore the third independent text model for MCQ verification, allowing a tie-break when the primary and verifier disagree instead of returning avoidable 422 responses.
+- Retry `answer_unconfirmed` and `vision_unconfirmed` once on the same unchanged question before asking for review. Do not repeat captures with missing or ambiguous evidence.
+- Align the example verifier setting with the current 20b default.
+
+# 2.9.66
+
+- Prevent `qwen/qwen3.8-27b` 400 `response_format` rejections on prompts without `"json"`, and default `GROQ_VERIFIER_MODEL` to `openai/gpt-oss-20b` with `qwen/qwen3.8-27b` reserved as the 3rd-model tie-breaker.
+- Fix `422 answer_unconfirmed` / `vision_unconfirmed` on multi-line code options by adding whitespace-collapsed matching to `bind_displayed_choice`.
+- Improve sequential quiz reliability by retrying `429` cooldown waits and `422 provider_budget_exhausted` in `answer-requests.ts`, and routing non-classroom code-question verification errors through `continueAfterUnverifiedQuestion` instead of halting the run.
+
 # 2.9.65
 
 - Improve backend speed and accuracy by parallelizing primary solves and independent verification via `asyncio.gather`, short-circuiting deterministic arithmetic, matrix, ordering, ReLU/row-parallel, and sentence-rearrangement prompts before LLM calls, adding a bounded short-TTL in-memory response cache for identical `/solve`, `/solve-vision`, and `/ask` payloads, adding an optional `GROQ_FAST_MODEL` fast routing tier, bounding `reasoning_effort` (`low` default), and fixing `try_ollama` connect probes to fail fast instead of hanging 180s.

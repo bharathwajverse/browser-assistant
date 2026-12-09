@@ -1,3 +1,11 @@
+# Browser Assistant 2.9.67
+
+- **MCQ Queue Reliability**: Restores Qwen as a third independent text model for tie-breaking, retries transient `answer_unconfirmed` and `vision_unconfirmed` once against the unchanged question, and avoids duplicate requests when a screenshot needs more context. A question still waits for review if its answer cannot be confirmed; no unverified answer is submitted.
+
+# Browser Assistant 2.9.66
+
+- **400 / 422 / 429 Sequential Reliability Fixes**: Guards `response_format={"type": "json_object"}` on Qwen requests without `"json"`, sets `GROQ_VERIFIER_MODEL` default to `openai/gpt-oss-20b` (keeping `qwen/qwen3.8-27b` as the 3rd-model tie-breaker), adds whitespace-collapsed matching to `bind_displayed_choice` for multi-line code options, retries `429` cooldown waits and `422 provider_budget_exhausted` in `answer-requests.ts`, and routes non-classroom code-question verification pauses through `continueAfterUnverifiedQuestion` so sequential runs continue smoothly.
+
 # Browser Assistant 2.9.65
 
 - **Backend Speed, Parallel Verification & Deterministic Short-Circuits**: Parallelizes primary and independent verification solves via `asyncio.gather`, adds a bounded short-TTL in-memory response cache for identical `/solve`, `/solve-vision`, and `/ask` payloads, short-circuits deterministic arithmetic, matrix, ordering, ReLU/row-parallel, and sentence-rearrangement questions before LLM calls, adds optional `GROQ_FAST_MODEL` routing, bounds `GROQ_REASONING_EFFORT` (`low` default), and adds a fail-fast `try_ollama` TCP connect probe (`OLLAMA_CONNECT_TIMEOUT_SECONDS`).

@@ -1912,11 +1912,14 @@ function mountJournalCountdown(signal: AbortSignal) {
             } catch (error) {
                 if (!automation.running || automation.runId !== runId) break;
                 automation.error = error.message || 'Local AI server unavailable.';
-                if (['answer_unconfirmed', 'vision_unconfirmed'].includes(error.code)) {
-                    if (requireClassQuizAgreement || requireCodeQuestionAgreement) {
+                if (['answer_unconfirmed', 'vision_unconfirmed', 'provider_budget_exhausted'].includes(error.code)) {
+                    if (requireClassQuizAgreement) {
                         automation.error = `${automation.error} no unconfirmed answer was submitted; review this question manually.`;
                         stopAutomation('PAUSED');
                         break;
+                    }
+                    if (requireCodeQuestionAgreement) {
+                        automation.error = `${automation.error} no unconfirmed answer was submitted; review this question manually.`;
                     }
                     if (await continueAfterUnverifiedQuestion(question, runId, automation.error)) continue;
                 } else stopAutomation('ERROR');
@@ -1929,8 +1932,13 @@ function mountJournalCountdown(signal: AbortSignal) {
                 stopAutomation('PAUSED'); break;
             }
             if ((requireClassQuizAgreement || requireCodeQuestionAgreement) && response.data?.answer_agreement !== true) {
-                automation.error = `${requireClassQuizAgreement ? 'Classroom quiz' : 'Code question'} answers require independent agreement before selection. Update the backend or review this question manually.`;
-                stopAutomation('PAUSED'); break;
+                const reason = `${requireClassQuizAgreement ? 'Classroom quiz' : 'Code question'} answers require independent agreement before selection. Update the backend or review this question manually.`;
+                if (requireClassQuizAgreement) {
+                    automation.error = reason;
+                    stopAutomation('PAUSED'); break;
+                }
+                if (await continueAfterUnverifiedQuestion(question, runId, reason)) continue;
+                break;
             }
             if (question.selectionType === 'multiple' && response.data.selection_set_verified !== true) {
                 if (await continueAfterUnverifiedQuestion(question, runId, 'The complete checkbox answer could not be verified.')) continue;

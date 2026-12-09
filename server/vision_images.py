@@ -1042,6 +1042,9 @@ def bind_displayed_choice(value, choices, *, matrix_math, scalar_math=False):
         cleaned = re.sub(r'[ \t]+', ' ', key(text).replace('`', '')).strip()
         return cleaned.rstrip('. ') if len(cleaned) > 1 else cleaned
 
+    def compact_key(text):
+        return re.sub(r'\s+', ' ', soft_key(text)).strip()
+
     parsed_choices = [scalar_option_value(body) for body in choices.values()] if scalar_math else []
     units = {parsed[1] for parsed in parsed_choices if parsed is not None}
     shared_unit = next(iter(units)) if len(units) == 1 and all(parsed is not None for parsed in parsed_choices) else None
@@ -1067,12 +1070,21 @@ def bind_displayed_choice(value, choices, *, matrix_math, scalar_math=False):
             other == letter or soft_key(opt) != target_soft for other, opt in choices.items()
         ):
             return letter
+        target_compact = compact_key(body)
+        if target_compact and compact_key(choices[letter]) == target_compact and all(
+            other == letter or compact_key(opt) != target_compact for other, opt in choices.items()
+        ):
+            return letter
         return None
     matches = [letter for letter, body in choices.items() if equivalent(answer, body)]
     if not matches:
         target_soft = soft_key(answer)
         if target_soft:
             matches = [letter for letter, body in choices.items() if soft_key(body) == target_soft]
+    if not matches:
+        target_compact = compact_key(answer)
+        if target_compact:
+            matches = [letter for letter, body in choices.items() if compact_key(body) == target_compact]
     letter_only = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]?', answer, re.I)
     if letter_only and letter_only[1].upper() in choices:
         matches.append(letter_only[1].upper())
@@ -1188,7 +1200,7 @@ async def cross_check_multiple_choice(messages, results, complete, choices):
     raise VisionUnconfirmedError('The independent checks could not confirm the complete checkbox answer.')
 
 
-async def cross_check_text_answers(messages, results, complete, *, question_text='', require_agreement=False):
+async def cross_check_text_answers(messages, results, complete, *, question_text='', require_agreement=False, tie_breaker=None):
     items = json.loads(results)
     if not items or any(item.get('type') != 'mcq' for item in items):
         raise VisionUnconfirmedError('Verification requires a complete set of question answers.')
@@ -1306,6 +1318,15 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
         if sentence and current is not None and current != first:
             raise VisionUnconfirmedError('The independent solves disagreed on the sentence order. Review the supplied fragments.')
         if require_agreement and choices and current is not None and current != first:
+            if tie_breaker is not None:
+                try:
+                    tie_raw = await tie_breaker(check_messages)
+                    tie_current = answer_key(parse_answer_check(tie_raw, len(items))) if tie_raw else None
+                except (ValueError, Exception):
+                    tie_current = None
+                if tie_current is not None and tie_current == first:
+                    items[0]['answer'] = f'Option {first}: {choices[first]}'
+                    return json.dumps(items, ensure_ascii=False)
             raise VisionUnconfirmedError('The independent solves disagreed on the quiz answer. Review this question before submitting.')
         if current is not None and (current == first or current == previous):
             if step_count:

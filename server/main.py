@@ -235,7 +235,7 @@ _groq_disabled_until = 0.0
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
 GROQ_TEXT_MODEL = os.getenv("GROQ_TEXT_MODEL", "openai/gpt-oss-120b")
 GROQ_FAST_MODEL = os.getenv("GROQ_FAST_MODEL", "").strip()
-GROQ_VERIFIER_MODEL = os.getenv("GROQ_VERIFIER_MODEL", "qwen/qwen3.8-27b").strip()
+GROQ_VERIFIER_MODEL = os.getenv("GROQ_VERIFIER_MODEL", "openai/gpt-oss-20b").strip()
 GROQ_REASONING_EFFORT = os.getenv("GROQ_REASONING_EFFORT", "low").strip().lower()
 if GROQ_REASONING_EFFORT not in {"", "none", "low", "medium", "high", "default"}:
     GROQ_REASONING_EFFORT = "low"
@@ -511,7 +511,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.65", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.67", lifespan=lifespan)
 install_local_guards(app)
 
 
@@ -918,7 +918,10 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
         raise Exception("Groq client not configured — set GROQ_API_KEY in .env")
     use_model = model or GROQ_TEXT_MODEL
     review_options = _reasoning_options(use_model)
-    if _review or structured:
+    if (_review or structured) and (
+        "qwen" not in use_model.lower()
+        or any("json" in str(m.get("content", "")).lower() for m in messages)
+    ):
         review_options['response_format'] = {'type': 'json_object'}
 
     active_messages = messages
@@ -1002,9 +1005,19 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
                         err_lower = err_str.lower()
                         if not _is_transport_bind_error(retry_exc):
                             break
+            is_rate_limit = (
+                provider_status == 429
+                or "429" in err_str
+                or "rate_limit" in err_lower
+                or "rate limit" in err_lower
+            )
             # Keep the complete question intact; silently deleting its middle can change the task.
-            if (provider_status == 413 or "413" in err_str or "request too large" in err_lower
-                    or ("tokens per minute" in err_lower and "requested" in err_lower)):
+            if not is_rate_limit and (
+                provider_status == 413
+                or "413" in err_str
+                or "request too large" in err_lower
+                or ("tokens per minute" in err_lower and "requested" in err_lower)
+            ):
                 raise HTTPException(413, detail={"code": "provider_input_too_large",
                     "message": "The complete question exceeds the provider input limit. Shorten the supplied context and retry; no partial answer was generated."}) from e
             is_forbidden = provider_status == 403 or "403" in err_str or "access denied" in err_lower or "forbidden" in err_lower
@@ -1180,6 +1193,8 @@ TEXT_MODELS = list(dict.fromkeys([
         GROQ_TEXT_MODEL,
         GROQ_VERIFIER_MODEL,
         "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-120b",
     ) if model
 ]))
 
@@ -2391,7 +2406,15 @@ async def solve_questions(content: PageContent):
                         last_exc = exc
                         logger.info("Alternate text verifier %s unavailable (%s); trying next verifier.", alt, type(exc).__name__)
                 raise VisionUnconfirmedError('An independent model was unavailable to confirm this quiz answer.') from last_exc
-            return await try_groq(prompt_messages, model=alternates[0], temperature=0.0, structured=True)
+            return await try_groq(prompt_messages, model=alternates[attempt_index % len(alternates)], temperature=0.0, structured=True)
+
+        async def tie_breaker_solve(prompt_messages):
+            if source_model is None:
+                return None
+            alternates = [model for model in TEXT_MODELS if model != source_model]
+            if len(alternates) < 2:
+                return None
+            return await try_groq(prompt_messages, model=alternates[1], temperature=0.0, structured=True)
 
         try:
             if writing:
@@ -2402,6 +2425,7 @@ async def solve_questions(content: PageContent):
                 checked = await cross_check_text_answers(
                     messages, cleaned, independent_solve, question_text=trimmed_text,
                     require_agreement=content.require_answer_agreement,
+                    tie_breaker=tie_breaker_solve if source_model is not None and len([m for m in TEXT_MODELS if m != source_model]) >= 2 else None,
                 )
         except HTTPException:
             raise
@@ -2786,7 +2810,10 @@ async def _solve_vision(content: VisionContent):
         nonlocal clients
         global _groq_key_index
         options = _reasoning_options(vision_model)
-        if verification:
+        if verification and (
+            "qwen" not in vision_model.lower()
+            or any("json" in str(m.get("content", "")).lower() for m in messages)
+        ):
             options["response_format"] = {"type": "json_object"}
         def reset_at(key):
             return _vision_key_cooldowns.get((vision_model, key), 0.0)
