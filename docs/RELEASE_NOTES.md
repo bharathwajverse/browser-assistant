@@ -1,3 +1,7 @@
+# Browser Assistant 2.9.72
+
+- **Matrix MCQ Verification**: Calculate entrywise matrix addition and subtraction from complete displayed matrices, then select the one exact matching option. The reported CCBP `A − B` question returns a verified answer without a model disagreement or HTTP 422. Ambiguous, incomplete, or modified instructions still require review.
+
 # Browser Assistant 2.9.71
 
 - **422 Practice Queue Recovery**: When independent answers disagree during CCBP practice, QA Control waits for the page's timed Skip button to unlock, checks that the question and automation permission are unchanged, and defers that question so the remaining queue can continue. Unconfirmed answers are never selected or submitted. Pages without an available Skip still require review.

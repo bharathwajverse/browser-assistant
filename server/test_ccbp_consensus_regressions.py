@@ -5,10 +5,61 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from starlette.testclient import TestClient
 
 import main
-from vision_images import VisionUnconfirmedError, bind_displayed_choice, cross_check_text_answers, displayed_single_choices
+from vision_images import VisionUnconfirmedError, bind_displayed_choice, cross_check_text_answers, displayed_single_choices, solve_matrix_choice
 
 
 class CcbpConsensusRegressionTests(unittest.IsolatedAsyncioTestCase):
+    def test_matrix_subtraction_matches_one_displayed_matrix(self):
+        question = (
+            'If  A=[[4,-1,3],[2,5,0],[-2,1,6]],B=[[1,2,-1],[0,-3,4],[5,1,2]]  Find A - B.\n'
+            'Question format: select one answer.\n'
+            'A. [[5,1,2],[2,2,4],[3,2,8]]\n'
+            'B. [[3,1,2],[2,-8,4],[-7,2,4]]\n'
+            'C. [[4,-1,3],[2,5,0],[-2,1,6]]\n'
+            'D. [[3,-3,4],[2,8,-4],[-7,0,4]]'
+        )
+        result = solve_matrix_choice(question)
+        self.assertIsNotNone(result)
+        self.assertEqual(result['answer'], 'Option D: [[3,-3,4],[2,8,-4],[-7,0,4]]')
+        self.assertEqual(solve_matrix_choice(question.replace('Find A - B.', 'Find A − B.'))['answer'],
+                         result['answer'])
+        self.assertIsNone(solve_matrix_choice(question.replace('D. [[3,-3,4],[2,8,-4],[-7,0,4]]',
+                                                        'D. [[3,1,2],[2,-8,4],[-7,2,4]]')))
+        self.assertIsNone(solve_matrix_choice(question.replace('A. [[5,1,2],[2,2,4],[3,2,8]]',
+                                                        'A. [[3,-3,4],[2,8,-4],[-7,0,4]]')))
+        self.assertIsNone(solve_matrix_choice(question.replace('Find A - B.',
+                                                        'Find A − B then double the result.')))
+        self.assertIsNone(solve_matrix_choice(question.replace('Find A - B.',
+                                                        'A=[[0,0,0],[0,0,0],[0,0,0]] Find A − B.')))
+        self.assertIsNone(solve_matrix_choice(question.replace('If  A=', 'Over GF(2), if A=')))
+
+    def test_matrix_subtraction_endpoint_avoids_disagreeing_models(self):
+        question = (
+            'If A=[[4,-1,3],[2,5,0],[-2,1,6]],B=[[1,2,-1],[0,-3,4],[5,1,2]] Find A − B.\n'
+            'Question format: select one answer.\n'
+            'A. [[5,1,2],[2,2,4],[3,2,8]]\n'
+            'B. [[3,1,2],[2,-8,4],[-7,2,4]]\n'
+            'C. [[4,-1,3],[2,5,0],[-2,1,6]]\n'
+            'D. [[3,-3,4],[2,8,-4],[-7,0,4]]'
+        )
+        with patch.object(main, 'try_groq', new=AsyncMock(side_effect=AssertionError('model must not be called'))):
+            with TestClient(main.app) as client:
+                response = client.post('/solve', json={
+                    'text': question, 'url': 'https://learning.ccbp.in/default-question/practice/example',
+                    'practice_type': 'mcq', 'verify_answer': True, 'require_answer_agreement': True,
+                })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()['answer_verified'])
+        self.assertTrue(response.json()['answer_agreement'])
+        self.assertEqual(json.loads(response.json()['results'])[0]['answer'],
+                         'Option D: [[3,-3,4],[2,8,-4],[-7,0,4]]')
+
+    def test_matrix_addition_requires_matching_shapes(self):
+        question = ('If A=[[1,2],[3,4]],B=[[4,3],[2,1]] Find A + B.\n'
+                    'A. [[5,5],[5,5]]\nB. [[-3,-1],[1,3]]')
+        self.assertEqual(solve_matrix_choice(question)['answer'], 'Option A: [[5,5],[5,5]]')
+        self.assertIsNone(solve_matrix_choice(question.replace('B=[[4,3],[2,1]]', 'B=[[4,3,2],[2,1,0]]')))
+
     def test_katex_unicode_and_latex_option_binding(self):
         question = (
             "What is the n-th term of a geometric progression?\n"

@@ -479,6 +479,11 @@ def solve_matrix_choice(text):
         r'How many (?:pivot(?: position)?s) does the following (?:RREF|reduced row echelon form) matrix have\?\s*(.+)',
         prompt, flags=re.I,
     )
+    matrix_literal = r'\[\s*\[[^\[\]]+\](?:\s*,\s*\[[^\[\]]+\])*\s*\]'
+    arithmetic = re.fullmatch(
+        rf'If\s+A\s*=\s*({matrix_literal})\s*,\s*B\s*=\s*({matrix_literal})\s+'
+        r'Find\s+A\s*([+−-])\s*B[.?]?', prompt, flags=re.I,
+    )
     if inverse:
         entries = matrix_2x2(inverse[2])
         if entries is None:
@@ -512,6 +517,20 @@ def solve_matrix_choice(text):
             return int(count[0]) if count else None
 
         reasoning = f'Each nonzero row in reduced row echelon form has one leading 1. There are {expected} such rows.'
+    elif arithmetic:
+        left, right = numeric_matrix(arithmetic[1]), numeric_matrix(arithmetic[2])
+        if (not left or not right or len(left) != len(right)
+                or any(len(a) != len(b) for a, b in zip(left, right))):
+            return None
+        subtract = arithmetic[3] in ('-', '−')
+        expected = tuple(tuple(a - b if subtract else a + b for a, b in zip(row_a, row_b))
+                         for row_a, row_b in zip(left, right))
+
+        def parse_option(value):
+            rows = numeric_matrix(value)
+            return tuple(tuple(row) for row in rows) if rows else None
+
+        reasoning = 'Subtract corresponding entries of A and B.' if subtract else 'Add corresponding entries of A and B.'
     else:
         return None
 

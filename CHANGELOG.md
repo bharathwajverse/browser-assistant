@@ -1,3 +1,7 @@
+# 2.9.72
+
+- Solve complete displayed matrix addition and subtraction questions locally by exact entry arithmetic, including the CCBP `Find A − B` example that kept returning `422 answer_unconfirmed`. Require one matching option and reject conflicting definitions or trailing operations rather than guessing.
+
 # 2.9.71
 
 - Keep CCBP practice automation moving after a 422 disagreement when the page's Skip button is still in its countdown. Wait up to 12 seconds for the authorized Skip control, recheck the question and permissions, then defer it and continue. If the page offers no safe Skip, keep the answer unselected for review.
