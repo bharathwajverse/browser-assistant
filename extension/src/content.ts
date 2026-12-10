@@ -781,7 +781,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (question) question.textContent = loginPage ? 'Sign-in screen' : (currentQuestion || '—');
         if (progress) progress.textContent = deferred ? `${automation.completed} completed · ${deferred} deferred` : `${automation.completed} / —`;
         if (latest) {
-            const reviewing = ['WAITING_FOR_REVIEW', 'DEFERRING_QUESTION', 'REVIEW_NEEDED', 'SELECTED'].includes(automation.state);
+            const reviewing = ['WAITING_FOR_REVIEW', 'WAITING_FOR_SKIP', 'DEFERRING_QUESTION', 'REVIEW_NEEDED', 'SELECTED'].includes(automation.state);
             latest.textContent = automation.error
                 ? reviewing ? automation.error : `⚠ ${automation.error}`
                 : loginPage
@@ -1452,7 +1452,29 @@ function mountJournalCountdown(signal: AbortSignal) {
             && practice && sameQuestion && !hasDraft && question.type !== 'ordering'
             && !adapter.isSaving?.(document) && !adapter.getSubmittedAdvance?.(document)
             && automationPolicy.canExecute('click', initial) && automationPolicy.canExecute('validate', initial)) {
-            const skip = adapter.getPracticeSkip?.(document, fresh);
+            let skip = adapter.getPracticeSkip?.(document, fresh);
+            for (let attempt = 0; !skip && attempt < 40; attempt++) {
+                const pendingSkip = document.querySelector<HTMLButtonElement>('#skipButton');
+                if (!pendingSkip?.isConnected || !pendingSkip.disabled
+                    || !pendingSkip.getClientRects().length || pendingSkip.closest('#assistant-root')) break;
+                automation.state = 'WAITING_FOR_SKIP';
+                automation.error = `${reason} Waiting for the practice Skip control to become available.`;
+                updateAutomationUI();
+                await new Promise(resolve => setTimeout(resolve, 300));
+                if (!(await waitWhilePaused(runId))) return false;
+                const currentContext = getAutomationContext();
+                const currentQuestion = getAuthorizedQuestion(currentContext);
+                if (currentContext.mode !== 'FULL' || currentContext.target.id !== initial.target.id
+                    || getAutomationAdapter(currentContext)?.id !== adapter.id
+                    || !automationPolicy.canExecute('click', currentContext)
+                    || !automationPolicy.canExecute('validate', currentContext)
+                    || !hasSameQuestionOptions(question, currentQuestion)
+                    || currentQuestion?.signature !== question.signature
+                    || currentQuestion.input?.value?.trim()
+                    || currentQuestion.options.some(option => option.isSelected?.() || option.input?.checked)
+                    || adapter.isSaving?.(document) || adapter.getSubmittedAdvance?.(document)) break;
+                skip = adapter.getPracticeSkip?.(document, currentQuestion);
+            }
             if (skip) {
                 automation.state = 'DEFERRING_QUESTION';
                 automation.error = reason;

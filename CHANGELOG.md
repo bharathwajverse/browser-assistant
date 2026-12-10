@@ -1,3 +1,7 @@
+# 2.9.71
+
+- Keep CCBP practice automation moving after a 422 disagreement when the page's Skip button is still in its countdown. Wait up to 12 seconds for the authorized Skip control, recheck the question and permissions, then defer it and continue. If the page offers no safe Skip, keep the answer unselected for review.
+
 # 2.9.70
 
 - Keep disputed MCQ answers unverified, let Groq take over when Kev's answer or verifier fails, and avoid repeated delays when a configured Kev service is unavailable.

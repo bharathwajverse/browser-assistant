@@ -1,3 +1,7 @@
+# Browser Assistant 2.9.71
+
+- **422 Practice Queue Recovery**: When independent answers disagree during CCBP practice, QA Control waits for the page's timed Skip button to unlock, checks that the question and automation permission are unchanged, and defers that question so the remaining queue can continue. Unconfirmed answers are never selected or submitted. Pages without an available Skip still require review.
+
 # Browser Assistant 2.9.70
 
 - **QA and KEV Reliability**: Bounds recovery when a question re-renders, avoids duplicate model calls after an explicit disagreement, and keeps disputed choices unverified. Kev now validates confidence for its selected option, briefly backs off when its server fails, and falls back to Groq if its answer cannot be confirmed. Kev requires a separately running server; this release does not install model weights or remove provider token limits.
