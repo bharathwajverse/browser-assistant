@@ -1,3 +1,8 @@
+# 2.9.73
+
+- Fix live CCBP MathJax CHTML extraction so the visible and assistive copies of a matrix are read once. Preserve adjacent plain math expressions from the page's TeX source. This prevents duplicated prompts from reaching the answer verifier and causing avoidable HTTP 422 responses.
+- Accept CCBP's period before `Find A + B` in the strict local matrix solver, while still requiring valid matching matrix shapes and exactly one displayed answer.
+
 # 2.9.72
 
 - Solve complete displayed matrix addition and subtraction questions locally by exact entry arithmetic, including the CCBP `Find A − B` example that kept returning `422 answer_unconfirmed`. Require one matching option and reject conflicting definitions or trailing operations rather than guessing.

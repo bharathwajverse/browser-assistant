@@ -481,7 +481,7 @@ def solve_matrix_choice(text):
     )
     matrix_literal = r'\[\s*\[[^\[\]]+\](?:\s*,\s*\[[^\[\]]+\])*\s*\]'
     arithmetic = re.fullmatch(
-        rf'If\s+A\s*=\s*({matrix_literal})\s*,\s*B\s*=\s*({matrix_literal})\s+'
+        rf'If\s+A\s*=\s*({matrix_literal})\s*,\s*B\s*=\s*({matrix_literal})\s*\.?\s*'
         r'Find\s+A\s*([+−-])\s*B[.?]?', prompt, flags=re.I,
     )
     if inverse:

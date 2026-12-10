@@ -1,4 +1,10 @@
-# Browser Assistant 2.9.72
+# Browser Assistant 2.9.73
+
+Fix CCBP MathJax CHTML question extraction. Matrix expressions and nearby simple math now reach the solver once. The local matrix solver also accepts the practice set's period before `Find A + B`. Both fixes address HTTP 422 cases reproduced during live Matrix Operations practice.
+
+## Previous release
+
+### Browser Assistant 2.9.72
 
 - **Matrix MCQ Verification**: Calculate entrywise matrix addition and subtraction from complete displayed matrices, then select the one exact matching option. The reported CCBP `A − B` question returns a verified answer without a model disagreement or HTTP 422. Ambiguous, incomplete, or modified instructions still require review.
 

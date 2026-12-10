@@ -193,7 +193,7 @@
                     if (!valid) continue;
                     copy.querySelectorAll('annotation,annotation-xml').forEach(node => node.remove());
                     const source = (copy.textContent || '').replace(/−/g, '-').replace(/\s+/g, '');
-                    const renderer = math.closest('.katex,mjx-container,.MathJax') || math;
+                    const renderer = math.closest('.katex,mjx-container,.MathJax,.MathJax_CHTML,.mjx-chtml') || math;
                     renderer.replaceWith(doc.createTextNode(` ${source} `));
                 }
                 // Math renderers include both accessible MathML and a visual
@@ -203,6 +203,9 @@
                     const annotation = [...math.querySelectorAll('annotation')].find(node =>
                         node.getAttribute('encoding')?.toLowerCase() === 'application/x-tex');
                     let source = annotation?.textContent?.trim();
+                    const renderer = math.closest('.katex,mjx-container,.MathJax,.MathJax_CHTML,.mjx-chtml') || math;
+                    if (!source && renderer.nextElementSibling?.matches('script[type="math/tex"]'))
+                        source = renderer.nextElementSibling.textContent?.trim();
                     if (!source && math.querySelector('mfrac')) {
                         const serialize = node => {
                             const children = [...node.children];
@@ -219,8 +222,8 @@
                     }
                     if (source) {
                         const matrix = canonicalSource(source);
-                        const renderer = math.closest('.katex,mjx-container,.MathJax') || math;
-                        renderer.replaceWith(doc.createTextNode(matrix === null ? ` $${source}$ ` : ` ${matrix} `));
+                        const simple = /^[A-Za-z0-9+−\-=?.\s]+$/.test(source);
+                        renderer.replaceWith(doc.createTextNode(matrix === null ? ` ${simple ? source : `$${source}$`} ` : ` ${matrix} `));
                     }
                 }
                 const rawMath = node => {
