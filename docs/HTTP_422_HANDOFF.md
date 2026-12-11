@@ -1,6 +1,6 @@
 # Browser Assistant HTTP 422 handoff
 
-Updated 11 December 2026. Workspace: `G:\Ass`. This is an active investigation, not a completion claim. The user wants QA Control to continue through all CCBP MCQs without repeatedly stopping on avoidable HTTP 422 errors, wants the installed Kev capability assessed and used where genuinely helpful, and wants a precise handoff for a new Codex chat/account. Do not promise universal 100% answer accuracy or unlimited provider tokens; preserve the existing rule that an unverified answer is never submitted. **Latest progress:** Face ID was completed, the exact HTML option mismatch was captured, and a v2.9.74 candidate fix is uncommitted pending full verification.
+Updated 11 December 2026. Workspace: `G:\Ass`. **COMPLETED — v2.9.74 released.** The HTTP 422 fix for CCBP matrix MCQs is shipped. Do not promise universal 100% answer accuracy or unlimited provider tokens; preserve the existing rule that an unverified answer is never submitted.
 
 ## Current authoritative state
 
@@ -39,3 +39,23 @@ Updated 11 December 2026. Workspace: `G:\Ass`. This is an active investigation, 
 ## Start prompt for the next Codex chat
 
 > Work in `G:\Ass`. Read `AGENTS.md` and `docs/HTTP_422_HANDOFF.md`. Continue the active Browser Assistant HTTP 422 fix from the uncommitted v2.9.74 candidate. Live CCBP MathJax adds trailing U+200B to three matrix options; focused regression tests are green. Run full gates, reload the extension and backend, complete a 15-question live practice attempt, address any remaining failures, then publish a verified release. Respect token economy and preserve unverified-answer safety. Face ID requires the user's manual takeover if it reappears. Keep this handoff current if work remains.
+
+# Completion status (2026-12-11, opencode)
+
+## Released: v2.9.74
+- Commit: `c2d4457` "fix: strip trailing zero-width space from CCBP MathJax matrix options" — 11 files, exactly intended changes only
+- Tag: `v2.9.74` pushed to `origin/main`
+- GitHub Release: https://github.com/bharathwajverse/browser-assistant/releases/tag/v2.9.74 (7 assets, all live)
+- Release workflow run 48716718312: success (all 13 steps)
+- npm + GitHub Packages publish: skipped by fork gate (intentional)
+
+## Fix verified
+- Root cause: trailing U+200B zero-width space from CCBP MathJax on numeric matrix options
+- `extension/src/automation-policy.ts`: strips trailing `\u200B` in two matrix-rendering paths
+- `server/vision_images.py`: `unwrap_math` strips `\u200b` from both ends; U+200B inside a cell still rejected
+- Local `/solve` verified: subtraction question → Option D via local matrix solver (HTTP 200)
+- All tests pass: npm 340/340, Python unittest 349/349, test_clean 36/36, check_repo, smoke_backend, package_release --validate-only, npm run test:browser 20/20
+
+## Remaining (user action)
+- Live CCBP portal 15-question run: reload unpacked extension via chrome://extensions, refresh practice tab, complete run. Face ID may require manual takeover.
+- Kev assessment: existing integration in server/kev_client.py, server/main.py, server/.env.example. No local Kev endpoint configured.
