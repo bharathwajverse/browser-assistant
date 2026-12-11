@@ -1,3 +1,8 @@
+# 2.9.75
+
+- Harden `server/vision_images.py::solve_matrix_choice()` to strip CCBP progress headers (with or without `•`), `Reading context:` / `Answer only this question:` prefixes, and trailing UI button lines (`Submit`, etc.) after the final option while preserving `\nA.` anchoring, trailing-U+200B boundary handling, and rejection of duplicate options or inner-cell zero-width spaces.
+- Add regression tests in `server/test_ccbp_consensus_regressions.py` and verify end-to-end through `/solve` and local Kev-0.8B (`http://127.0.0.1:8009`).
+
 # 2.9.74
 
 - Remove a trailing zero-width space emitted by CCBP MathJax from numeric matrix options, including the exact live subtraction question that still returned HTTP 422 in v2.9.73. Preserve numeric cells and reject invisible characters inside a cell. The backend also accepts the harmless suffix when a client sends the original option text.

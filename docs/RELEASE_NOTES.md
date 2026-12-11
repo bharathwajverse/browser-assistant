@@ -1,3 +1,9 @@
+# Browser Assistant 2.9.75
+
+Harden the local matrix parser in `server/vision_images.py::solve_matrix_choice()` so CCBP progress headers (`1 of 15 questions • 1 mark`), `Reading context:` / `Answer only this question:` prefixes, and trailing `Submit` action lines no longer bypass local matrix calculation and fall back to cloud models. Strict uniqueness checks and inner-cell zero-width space rejection remain intact.
+
+## Previous release
+
 # Browser Assistant 2.9.74
 
 Fix the remaining CCBP matrix option rejection reproduced in live Matrix Operations practice. MathJax appended an invisible zero-width space to three numeric choices, so the strict solver rejected the entire set and QA Control showed HTTP 422. The extension removes that suffix from rendered numeric matrices, and the backend accepts it only at the outside edge of a matrix option. Matrix values and unique displayed-answer checks remain strict.

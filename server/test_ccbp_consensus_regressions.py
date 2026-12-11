@@ -5,7 +5,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from starlette.testclient import TestClient
 
 import main
-from vision_images import VisionUnconfirmedError, bind_displayed_choice, cross_check_text_answers, displayed_single_choices, solve_matrix_choice
+from vision_images import (
+    VisionUnconfirmedError,
+    bind_displayed_choice,
+    cross_check_text_answers,
+    displayed_single_choices,
+    solve_matrix_choice,
+)
 
 
 class CcbpConsensusRegressionTests(unittest.IsolatedAsyncioTestCase):
@@ -195,3 +201,52 @@ class CcbpConsensusRegressionTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(res.status_code, 200, res.text)
         self.assertEqual(json.loads(res.json()["results"])[0]["answer"], "Option B: 15")
+
+    def test_matrix_choice_handles_ccbp_progress_header_context_prefix_and_trailing_submit(self):
+        zw = "\u200b"
+        minus = "\u2212"
+        q1 = "If A=[[4,-1,3],[2,5,0],[-2,1,6]],B=[[1,2,-1],[0,-3,4],[5,1,2]] Find A - B."
+        opts = "\n".join(
+            f"{chr(65 + i)}. {o}"
+            for i, o in enumerate([
+                "[[3,-3,4],[2,8,4],[-7,0,4]]",
+                "[[3,-3,4],[2,8,-4],[-7,2,4]]" + zw,
+                "[[3,-3,-4],[2,8,-4],[-7,0,4]]" + zw,
+                "[[3,-3,4],[2,8,-4],[-7,0,4]]" + zw,
+            ])
+        )
+        fmt = "Question format: select one answer."
+        expected_answer = "Option D: [[3,-3,4],[2,8,-4],[-7,0,4]]" + zw
+
+        for label, payload in (
+            ("bullet progress header", f"1 of 15 questions • 1 mark {q1}\n{fmt}\n{opts}"),
+            ("reading context prefix", f"Reading context:\n\nAnswer only this question: {q1}\n{fmt}\n{opts}"),
+            ("trailing submit", f"{q1}\n{fmt}\n{opts}\nSubmit"),
+            ("no-bullet header", f"1 of 15 questions 1 mark {q1}\n{fmt}\n{opts}"),
+            ("unicode minus", f"{q1.replace('A - B', f'A {minus} B')}\n{fmt}\n{opts}"),
+        ):
+            with self.subTest(label=label):
+                solved = solve_matrix_choice(payload)
+                self.assertIsNotNone(solved, f"Expected local matrix solve for {label}")
+                self.assertEqual(solved["answer"], expected_answer)
+
+    def test_matrix_choice_still_rejects_duplicate_and_inner_zwsp_cells(self):
+        zw = "\u200b"
+        q1 = "If A=[[4,-1,3],[2,5,0],[-2,1,6]],B=[[1,2,-1],[0,-3,4],[5,1,2]] Find A - B."
+        fmt = "Question format: select one answer."
+
+        duplicate_opts = (
+            "A. [[3,-3,4],[2,8,-4],[-7,0,4]]\n"
+            f"B. [[3,-3,4],[2,8,-4],[-7,0,4]]{zw}\n"
+            "C. [[3,-3,-4],[2,8,-4],[-7,0,4]]\n"
+            "D. [[3,-3,4],[2,8,4],[-7,0,4]]"
+        )
+        self.assertIsNone(solve_matrix_choice(f"{q1}\n{fmt}\n{duplicate_opts}"))
+
+        inner_zwsp_opts = (
+            "A. [[3,-3,4],[2,8,4],[-7,0,4]]\n"
+            "B. [[3,-3,4],[2,8,-4],[-7,2,4]]\n"
+            "C. [[3,-3,-4],[2,8,-4],[-7,0,4]]\n"
+            f"D. [[3,-3,4],[2,8,-4],[-7,0{zw}1,4]]"
+        )
+        self.assertIsNone(solve_matrix_choice(f"{q1}\n{fmt}\n{inner_zwsp_opts}"))

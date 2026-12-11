@@ -457,13 +457,35 @@ def parse_labeled_choices(option_text):
     return choices if len(choices) >= 2 else {}
 
 
+def _normalize_matrix_prompt(question):
+    question = re.sub(r'\n(?:Question format: )?Select one answer\.$', '', question, flags=re.I)
+    question = re.sub(r'^\s*\d+\s*of\s*\d+\s*questions?[^\n]*?\d+\s*marks?\s*', '', question, flags=re.I)
+    question = re.sub(r'^\s*(?:Reading context:\s*|Answer only this question:\s*)+', '', question, flags=re.I)
+    return question
+
+
+def _trim_matrix_option_tail(option_text):
+    lines = option_text.splitlines()
+    last_label = next((i for i in range(len(lines) - 1, -1, -1) if re.match(r'^[A-Z]\.', lines[i])), -1)
+    if last_label == -1:
+        return option_text
+    end = len(lines)
+    while end - 1 > last_label:
+        tail = lines[end - 1].strip()
+        if not tail or re.fullmatch(r'(?:Submit|Next|Previous|Skip|Clear|Save|Reset|Finish|Check|Review|Back)(?:\s+.*)?', tail, re.I):
+            end -= 1
+        else:
+            break
+    return '\n'.join(lines[:end])
+
+
 def solve_matrix_choice(text):
     """Calculate a self-contained matrix question with one matching displayed choice."""
     question, separator, option_text = text.strip().rpartition('\nA.')
     if not separator:
         return None
-    question = re.sub(r'\n(?:Question format: )?Select one answer\.$', '', question, flags=re.I)
-    question = re.sub(r'^\d+\s*of\s*\d+\s*questions?\s*\d+\s*marks?\s*', '', question, flags=re.I)
+    question = _normalize_matrix_prompt(question)
+    option_text = _trim_matrix_option_tail(option_text)
     # Math delimiters and layout whitespace do not carry meaning in these prompts.
     prompt = re.sub(r'\s+', ' ', question.replace('$', '')).strip()
     inverse = re.fullmatch(

@@ -1,6 +1,6 @@
 # Browser Assistant HTTP 422 handoff
 
-Updated 11 December 2026. Workspace: `G:\Ass`. **COMPLETED — v2.9.74 released.** The HTTP 422 fix for CCBP matrix MCQs is shipped. Do not promise universal 100% answer accuracy or unlimited provider tokens; preserve the existing rule that an unverified answer is never submitted.
+Updated 11 December 2026. Workspace: `G:\Ass`. **COMPLETED — v2.9.75 released** (building on v2.9.74): hardened `solve_matrix_choice()` in `server/vision_images.py` against CCBP progress headers (`•`), `Reading context:` / `Answer only this question:` prefixes, and trailing `Submit` lines. Do not promise universal 100% answer accuracy or unlimited provider tokens; preserve the existing rule that an unverified answer is never submitted.
 
 ## Current authoritative state
 
