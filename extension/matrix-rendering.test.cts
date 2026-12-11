@@ -106,3 +106,18 @@ test('CCBP separate CHTML matrices produce one strict subtraction prompt',()=>{
         `If A=${JSON.stringify(A)}, B=${JSON.stringify(B)} Find A − B.`);
     assert.deepEqual(Array.from(question.options,option=>option.text),OPTIONS.map(rows=>JSON.stringify(rows)));
 });
+
+test('CCBP invisible MathJax space after a displayed matrix is omitted',()=>{
+    const wrap = (rows, suffix='') => `<span class="mjx-chtml MathJax_CHTML" role="presentation">
+        <span class="mjx-math" aria-hidden="true">visual matrix</span>
+        <span class="MJX_Assistive_MathML"><math><mrow>${table(rows)}<mo>${suffix}</mo></mrow></math></span></span>
+        <script type="math/tex">${tex(rows)}${suffix}</script>`;
+    const markup = `<main><div id="generic-question-wrapper-id">If A=${wrap(A)},B=${wrap(B)} Find A − B.</div>
+        ${OPTIONS.map((rows,index)=>`<label><input type="radio" name="matrix" value="${index}">
+            ${wrap(rows,index ? '\u200B' : '')}</label>`).join('')}<button>Submit</button></main>`;
+    const {document,adapter}=fixture(markup);
+    const question=adapter.getQuestion(document);
+    assert.deepEqual(Array.from(question.options,option=>option.text),OPTIONS.map(rows=>JSON.stringify(rows)));
+    assert.equal(question.text.replace(/\s+/g,' ').replace(/\s*([=,])\s*/g,'$1').trim(),
+        `If A=${JSON.stringify(A)},B=${JSON.stringify(B)} Find A − B.`);
+});

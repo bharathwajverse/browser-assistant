@@ -168,7 +168,7 @@
                         }
                         text = text.replace(token, matrix);
                     }
-                    return text.replace(/−/g, '-').replace(/\s+/g, '').trim();
+                    return text.replace(/−/g, '-').replace(/\s+/g, '').replace(/\u200B+$/g, '').trim();
                 };
                 for (const math of clone.querySelectorAll('math')) {
                     const tables = math.querySelectorAll('mtable');
@@ -192,7 +192,7 @@
                     }
                     if (!valid) continue;
                     copy.querySelectorAll('annotation,annotation-xml').forEach(node => node.remove());
-                    const source = (copy.textContent || '').replace(/−/g, '-').replace(/\s+/g, '');
+                    const source = (copy.textContent || '').replace(/−/g, '-').replace(/\s+/g, '').replace(/\u200B+$/g, '');
                     const renderer = math.closest('.katex,mjx-container,.MathJax,.MathJax_CHTML,.mjx-chtml') || math;
                     renderer.replaceWith(doc.createTextNode(` ${source} `));
                 }

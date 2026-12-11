@@ -1,3 +1,7 @@
+# 2.9.74
+
+- Remove a trailing zero-width space emitted by CCBP MathJax from numeric matrix options, including the exact live subtraction question that still returned HTTP 422 in v2.9.73. Preserve numeric cells and reject invisible characters inside a cell. The backend also accepts the harmless suffix when a client sends the original option text.
+
 # 2.9.73
 
 - Fix live CCBP MathJax CHTML extraction so the visible and assistive copies of a matrix are read once. Preserve adjacent plain math expressions from the page's TeX source. This prevents duplicated prompts from reaching the answer verifier and causing avoidable HTTP 422 responses.

@@ -69,6 +69,16 @@ class CcbpConsensusRegressionTests(unittest.IsolatedAsyncioTestCase):
                          'Option A: [[5,-2,-2],[1,5,1],[4,1,8]]')
         self.assertIsNone(solve_matrix_choice(question.replace('.Find', '. Therefore, Find')))
 
+    def test_matrix_option_ignores_trailing_zero_width_space_only(self):
+        question = ('If A=[[4,-1,3],[2,5,0],[-2,1,6]],B=[[1,2,-1],[0,-3,4],[5,1,2]] Find A − B.\n'
+                    'A. [[5,1,2],[2,2,4],[3,2,8]]\n'
+                    'B. [[3,1,2],[2,-8,4],[-7,2,4]]\u200b\n'
+                    'C. [[4,-1,3],[2,5,0],[-2,1,6]]\u200b\n'
+                    'D. [[3,-3,4],[2,8,-4],[-7,0,4]]\u200b')
+        self.assertEqual(solve_matrix_choice(question)['answer'],
+                         'Option D: [[3,-3,4],[2,8,-4],[-7,0,4]]\u200b')
+        self.assertIsNone(solve_matrix_choice(question.replace('3,-3,4', '3,-\u200b3,4')))
+
     def test_katex_unicode_and_latex_option_binding(self):
         question = (
             "What is the n-th term of a geometric progression?\n"

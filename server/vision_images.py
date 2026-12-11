@@ -367,8 +367,8 @@ MATRIX_SYNTAX = re.compile(r'\\begin\{(?:[bpBvV]?matrix|smallmatrix)\}')
 
 
 def unwrap_math(value):
-    text = re.sub(r'^\${1,2}|\${1,2}$', '', value.strip())
-    return re.sub(r'^\\[\[(]|\\[\])]$', '', text).strip().replace('−', '-')
+    text = re.sub(r'^\${1,2}|\${1,2}$', '', value.strip().strip('\u200b'))
+    return re.sub(r'^\\[\[(]|\\[\])]$', '', text).strip().strip('\u200b').replace('−', '-')
 
 
 def matrix_cells(value):

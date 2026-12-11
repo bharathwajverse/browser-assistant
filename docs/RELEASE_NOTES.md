@@ -1,3 +1,9 @@
+# Browser Assistant 2.9.74
+
+Fix the remaining CCBP matrix option rejection reproduced in live Matrix Operations practice. MathJax appended an invisible zero-width space to three numeric choices, so the strict solver rejected the entire set and QA Control showed HTTP 422. The extension removes that suffix from rendered numeric matrices, and the backend accepts it only at the outside edge of a matrix option. Matrix values and unique displayed-answer checks remain strict.
+
+## Previous release
+
 # Browser Assistant 2.9.73
 
 Fix CCBP MathJax CHTML question extraction. Matrix expressions and nearby simple math now reach the solver once. The local matrix solver also accepts the practice set's period before `Find A + B`. Both fixes address HTTP 422 cases reproduced during live Matrix Operations practice.
