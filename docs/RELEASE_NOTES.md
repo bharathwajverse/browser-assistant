@@ -1,3 +1,9 @@
+# Browser Assistant 2.9.76
+
+Check simple NumPy array index arithmetic locally for code-output multiple-choice questions, including the reported `print(u[-1] + u[0])` case. Only a unique exact displayed output is verified; unsupported code still follows the normal reviewed answer path.
+
+## Previous release
+
 # Browser Assistant 2.9.75
 
 Harden the local matrix parser in `server/vision_images.py::solve_matrix_choice()` so CCBP progress headers (`1 of 15 questions • 1 mark`), `Reading context:` / `Answer only this question:` prefixes, and trailing `Submit` action lines no longer bypass local matrix calculation and fall back to cloud models. Strict uniqueness checks and inner-cell zero-width space rejection remain intact.

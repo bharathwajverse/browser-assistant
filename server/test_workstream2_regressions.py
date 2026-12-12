@@ -340,7 +340,7 @@ class Workstream2RegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(confirmed)[0]["answer"], "Option B: 4")
 
     async def test_nonstrict_solve_does_not_call_disputed_choice_verified(self):
-        q = ("What will this code print?\nimport numpy as np\nu = np.array([9, 2, 6])\nprint(u[-1] + u[0])\n"
+        q = ("What will this code print?\nimport numpy as np\nu = np.array([9, 2, 6])\nprint(int(u[-1]) + u[0])\n"
              "Question format: select one answer.\nA. 15\nB. 11\nC. 8\nD. Error")
 
         async def groq_mock(_messages, model=None, **_kwargs):
@@ -351,6 +351,7 @@ class Workstream2RegressionTests(unittest.IsolatedAsyncioTestCase):
             return json.dumps({"readable": True, "answers": [{"id": 1, "answer": "Option C: 8"}]})
 
         with patch.object(main, "try_groq", groq_mock), \
+             patch.object(main, "try_kev_mcq", new=AsyncMock(return_value=None)), \
              patch.object(main, "TEXT_MODELS", ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]), \
              patch.object(main, "FAST_SCAN_MODE", True), \
              patch.object(main, "_groq_clients", [object()]), \

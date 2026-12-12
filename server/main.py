@@ -33,7 +33,7 @@ import httpx
 import kev_client
 from vision_images import (compress_image_base64, unique_image_blocks, collect_image_evidence,
                            cross_check_visual_answers, relative_percentage_question, RELATIVE_PERCENTAGE_INSTRUCTION,
-                           answer_permutation, cross_check_text_answers, solve_matrix_choice, solve_row_parallel_choice,
+                           answer_permutation, cross_check_text_answers, solve_matrix_choice, solve_numpy_output_choice, solve_row_parallel_choice,
                            solve_relu_parallel_choice, solve_arithmetic_question, solve_sentence_rearrangement_choice,
                            ordering_question, solve_sorted_list_merge_order, solve_stack_empty_order,
                            solve_stack_push_order, solve_stack_pop_order, solve_next_greater_element_order,
@@ -511,7 +511,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.75", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.76", lifespan=lifespan)
 install_local_guards(app)
 
 
@@ -2128,6 +2128,9 @@ async def review_and_correct_code(
 def local_choice_result(text, language):
     item = solve_matrix_choice(text)
     provider = "local matrix calculation"
+    if item is None:
+        item = solve_numpy_output_choice(text)
+        provider = "local NumPy index calculation"
     if item is None:
         item = solve_row_parallel_choice(text)
         provider = "local tensor dimension check"

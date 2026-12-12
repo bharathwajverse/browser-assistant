@@ -11,10 +11,43 @@ from vision_images import (
     cross_check_text_answers,
     displayed_single_choices,
     solve_matrix_choice,
+    solve_numpy_output_choice,
 )
 
 
 class CcbpConsensusRegressionTests(unittest.IsolatedAsyncioTestCase):
+    def test_numpy_index_arithmetic_uses_unique_displayed_output(self):
+        question = (
+            'What will this code print?\nPYTHON\nimport numpy as np\n'
+            'u = np.array([9, 2, 6])\nprint(u[-1] + u[0])\n'
+            'Question format: select one answer.\nA. 11\nB. 15\nC. 8'
+        )
+        result = solve_numpy_output_choice(question)
+        self.assertEqual(result['answer'], 'Option B: 15')
+        self.assertIsNone(solve_numpy_output_choice(question.replace('B. 15', 'B. 11')))
+        self.assertIsNone(solve_numpy_output_choice(question.replace('C. 8', 'C. 15')))
+        self.assertIsNone(solve_numpy_output_choice(question.replace('print(u[-1] + u[0])',
+                                                          'print(__import__("os").system("echo hi"))')))
+        self.assertIsNone(solve_numpy_output_choice(question.replace('print(u[-1] + u[0])',
+                                                          'print(u[-1] + u[0])\nprint(1)')))
+        self.assertIsNone(solve_numpy_output_choice(question.replace('import numpy as np', 'IMPORT NUMPY AS NP')))
+        self.assertIsNone(solve_numpy_output_choice(question.replace('print(u[-1] + u[0])',
+                                                          'Print(u[-1] + u[0])')))
+
+    def test_numpy_index_arithmetic_endpoint_bypasses_disagreeing_models(self):
+        question = ('What will this code print?\nimport numpy as np\n'
+                    'u = np.array([9, 2, 6])\nprint(u[-1] + u[0])\n'
+                    'Question format: select one answer.\nA. 11\nB. 15\nC. 8')
+        with patch.object(main, 'try_groq', new=AsyncMock(side_effect=AssertionError('model must not be called'))):
+            with TestClient(main.app) as client:
+                response = client.post('/solve', json={
+                    'text': question, 'url': 'https://learning.ccbp.in/default-question/practice/example',
+                    'practice_type': 'mcq', 'verify_answer': True, 'require_answer_agreement': True,
+                })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(json.loads(response.json()['results'])[0]['answer'], 'Option B: 15')
+        self.assertTrue(response.json()['answer_verified'])
+
     def test_matrix_subtraction_matches_one_displayed_matrix(self):
         question = (
             'If  A=[[4,-1,3],[2,5,0],[-2,1,6]],B=[[1,2,-1],[0,-3,4],[5,1,2]]  Find A - B.\n'

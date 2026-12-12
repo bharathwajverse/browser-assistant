@@ -1,3 +1,7 @@
+# 2.9.76
+
+- Verify simple one-dimensional NumPy integer index arithmetic directly for code-output MCQs when exactly one displayed choice matches. This avoids model disagreement and HTTP 422 for the reported `u[-1] + u[0]` example while rejecting unsupported code and ambiguous choices.
+
 # 2.9.75
 
 - Harden `server/vision_images.py::solve_matrix_choice()` to strip CCBP progress headers (with or without `•`), `Reading context:` / `Answer only this question:` prefixes, and trailing UI button lines (`Submit`, etc.) after the final option while preserving `\nA.` anchoring, trailing-U+200B boundary handling, and rejection of duplicate options or inner-cell zero-width spaces.

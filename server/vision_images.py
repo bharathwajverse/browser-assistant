@@ -434,6 +434,58 @@ def rref_pivot_count(matrix):
     return count
 
 
+def _numpy_index_value(node, variable, values):
+    """Evaluate only integer arithmetic and indexes into one literal array."""
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value if abs(node.value) <= 1_000_000 else None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        value = _numpy_index_value(node.operand, variable, values)
+        return (-value if isinstance(node.op, ast.USub) else value) if value is not None else None
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == variable:
+        index = _numpy_index_value(node.slice, variable, values)
+        return values[index] if index is not None and -len(values) <= index < len(values) else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)):
+        left = _numpy_index_value(node.left, variable, values)
+        right = _numpy_index_value(node.right, variable, values)
+        if left is None or right is None:
+            return None
+        result = (left + right if isinstance(node.op, ast.Add)
+                  else left - right if isinstance(node.op, ast.Sub) else left * right)
+        return result if abs(result) <= 1_000_000_000 else None
+    return None
+
+
+def solve_numpy_output_choice(text):
+    """Check a bounded one-dimensional NumPy indexing MCQ without running code."""
+    question, separator, option_text = text.strip().rpartition('\nA.')
+    if not separator:
+        return None
+    pattern = (r'What will this code print\?\n(?:PYTHON\n)?import numpy as np\n'
+               r'(?P<variable>[A-Za-z_]\w*)\s*=\s*np\.array\((?P<array>\[[^\]\n]*\])\)\n'
+               r'print\((?P<expression>[^\n]*)\)\nQuestion format: select one answer\.')
+    match = re.fullmatch(pattern, question.strip())
+    if not match or len(match['expression']) > 200:
+        return None
+    try:
+        values = ast.literal_eval(match['array'])
+        expression = ast.parse(match['expression'], mode='eval').body
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return None
+    if (not isinstance(values, list) or not 1 <= len(values) <= 100
+            or any(type(value) is not int or abs(value) > 1_000_000 for value in values)):
+        return None
+    answer = _numpy_index_value(expression, match['variable'], values)
+    if answer is None:
+        return None
+    choices = parse_labeled_choices(option_text)
+    matches = [(letter, body) for letter, body in choices.items() if body.strip() == str(answer)]
+    if len(matches) != 1:
+        return None
+    letter, body = matches[0]
+    return {'type': 'mcq', 'question': question, 'answer': f'Option {letter}: {body}',
+            'reasoning': f'The indexed array expression evaluates to {answer}.'}
+
+
 def parse_labeled_choices(option_text):
     """Read sequential option labels without dropping multiline option bodies."""
     lines = ('A.' + option_text).splitlines()
