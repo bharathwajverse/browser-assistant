@@ -4,6 +4,81 @@ importScripts('editor-bridge.js', 'detached-panel-background.js');
 // Read the files from Chrome's own extension folder, independently of FastAPI.
 let updateCheckRunning = false;
 let lastWorkspaceCheck = -Infinity;
+function parseIpv4Host(hostname: string): number[] | null {
+    const clean = hostname.replace(/\.$/, '').toLowerCase();
+    if (/^\d+$/.test(clean)) {
+        const num = Number(clean);
+        if (!Number.isInteger(num) || num < 0 || num > 0xFFFFFFFF) return null;
+        return [(num >>> 24) & 255, (num >>> 16) & 255, (num >>> 8) & 255, num & 255];
+    }
+    const parts = clean.split('.');
+    if (parts.length !== 4) return null;
+    const octets: number[] = [];
+    for (const part of parts) {
+        if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+        const n = Number(part);
+        if (n < 0 || n > 255) return null;
+        octets.push(n);
+    }
+    return octets;
+}
+
+function normalizeHostForSsrf(hostname: string): string {
+    return hostname.replace(/^\[|\]$/g, '').split('%')[0].replace(/\.$/, '').toLowerCase();
+}
+
+function isLoopbackHost(hostname: string): boolean {
+    const host = normalizeHostForSsrf(hostname);
+    if (!host) return false;
+    if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
+    const ipv4 = parseIpv4Host(host);
+    return Boolean(ipv4 && ipv4[0] === 127);
+}
+
+function isPrivateOrBlockedHost(hostname: string): 'loopback' | 'private' | null {
+    const host = normalizeHostForSsrf(hostname);
+    if (!host) return 'private';
+    if (isLoopbackHost(host)) return 'loopback';
+    if (host === '0.0.0.0' || host === '::' || host.endsWith('.local') || host.endsWith('.internal')
+        || host === 'metadata' || host === 'metadata.google.internal') return 'private';
+    const ipv4 = parseIpv4Host(host);
+    if (ipv4) {
+        const [a, b] = ipv4;
+        return a === 0 || a === 10 || (a === 100 && b >= 64 && b <= 127)
+            || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+            || (a === 192 && b === 168) || a >= 224 ? 'private' : null;
+    }
+    if (host.includes(':')) {
+        if (host.startsWith('::ffff:')) {
+            const mapped = host.slice(7);
+            const mappedIpv4 = parseIpv4Host(mapped);
+            if (mappedIpv4) return isPrivateOrBlockedHost(mappedIpv4.join('.'));
+            const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+            if (hexMatch) {
+                const hi = parseInt(hexMatch[1], 16);
+                const lo = parseInt(hexMatch[2], 16);
+                return isPrivateOrBlockedHost(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+            }
+            return 'private';
+        }
+        if (host.startsWith('64:ff9b:') || /^(?:fc|fd)[0-9a-f]{2}:/i.test(host)
+            || /^fe[89ab][0-9a-f]:/i.test(host) || /^ff[0-9a-f]{2}:/i.test(host)) return 'private';
+    }
+    return null;
+}
+
+async function isAgenticEnabled(): Promise<boolean> {
+    if (!chrome.storage?.local) return false;
+    const saved = await chrome.storage.local.get('assistantAgenticEnabled');
+    return saved?.assistantAgenticEnabled === true;
+}
+
+async function agenticConnection(): Promise<{url: string; token: string}> {
+    const base = await backendConnection();
+    if (!chrome.storage?.local) return {url: base.url, token: ''};
+    const saved = await chrome.storage.local.get('assistantAgenticToken');
+    return {url: base.url, token: typeof saved.assistantAgenticToken === 'string' ? saved.assistantAgenticToken.trim() : ''};
+}
 const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000';
 
 async function backendConnection() {
@@ -17,7 +92,8 @@ async function backendConnection() {
     catch { throw Error('Invalid backend URL. Open Backend connection and save a valid server URL.'); }
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
     if (parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)
-        || (!local && parsed.protocol !== 'https:') || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+        || (!local && parsed.protocol !== 'https:') || parsed.pathname !== '/' || parsed.search || parsed.hash
+        || (!local && isPrivateOrBlockedHost(parsed.hostname))) {
         throw Error('Use a plain HTTPS backend URL, or an HTTP loopback URL for a local server.');
     }
     return {url: parsed.origin, token};
@@ -247,25 +323,12 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (request.action === 'questionImage') {
-        let url;
-        try { url=new URL(request.url); } catch {}
-        if (sender.id !== chrome.runtime.id || !sender.tab || !/^https?:/.test(sender.url || '')
-            || !url || !['https:','http:'].includes(url.protocol) || url.username || url.password) {
-            sendResponse({error:'Question image access is not authorized.'}); return false;
-        }
-        (async()=>{
-            const response=await fetch(url.href,{credentials:'omit',signal:AbortSignal.timeout(10000)});
-            if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) throw new Error('Question image download failed.');
-            if (Number(response.headers.get('content-length')) > 10000000) throw new Error('Question image is too large.');
-            const reader=response.body.getReader(); const parts=[]; let size=0;
-            while (true) {
-                const {done,value}=await reader.read();if(done)break;
-                size+=value.length;if(size>10000000){await reader.cancel();throw new Error('Question image is too large.');}parts.push(value);
-            }
-            let binary='';for(const part of parts)for(let i=0;i<part.length;i+=8192)binary+=String.fromCharCode(...part.subarray(i,i+8192));
-            return {dataUrl:`data:${response.headers.get('content-type').split(';')[0]};base64,${btoa(binary)}`};
-        })().then(sendResponse).catch(error=>sendResponse({error:error.message}));
-        return true;
+        // Question images are fetched directly in the isolated content-script
+        // context (extension/src/question-visuals.ts) under page-origin CORS
+        // rules. The privileged background worker no longer relays page-controlled
+        // URLs, preventing DNS rebinding / SSRF through the extension service worker.
+        sendResponse({error:'Question image fetch is handled by the page context. No privileged background fetch.'});
+        return false;
     }
     if (request.action === 'mcqSnippets') {
         let allowed = false;
@@ -452,6 +515,86 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 : 'Backend is offline. Check the configured server.' }))
             .finally(()=>{if(keepAlive !== null)clearInterval(keepAlive);});
         return true;
+    }
+
+    if (request.action.startsWith('agent:')) {
+        if (sender.id !== chrome.runtime.id) {
+            sendResponse({error: 'Blocked Agentic sender'});
+            return false;
+        }
+        if (request.action === 'agent:status') {
+            (async () => {
+                const enabled = await isAgenticEnabled();
+                const saved = chrome.storage?.local ? await chrome.storage.local.get('assistantAgenticOrigins') : {};
+                const origins = Array.isArray(saved?.assistantAgenticOrigins) ? saved.assistantAgenticOrigins : [];
+                return {ok: true, enabled, origins};
+            })().then(sendResponse).catch(error => sendResponse({error: error.message}));
+            return true;
+        }
+        if (request.action === 'agent:bootstrap') {
+            (async () => {
+                if (!sender.tab?.id || !/^https?:\/\//.test(sender.url || sender.tab.url || '')) {
+                    return {ok: false, enabled: false, error: 'Agentic bootstrap requires a web tab.'};
+                }
+                if (!(await isAgenticEnabled())) return {ok: true, enabled: false};
+                await chrome.scripting?.executeScript({
+                    target: {tabId: sender.tab.id, frameIds: [sender.frameId || 0]},
+                    files: ['agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js'],
+                });
+                return {ok: true, enabled: true};
+            })().then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
+            return true;
+        }
+        if (request.action === 'agent:api') {
+            const allowedAgentRoutes: Record<string, string[]> = {
+                '/agent/status': ['GET'], '/agent/plan': ['POST'], '/agent/tasks': ['GET', 'POST'],
+                '/agent/sessions/heartbeat': ['POST'], '/agent/memory/experiences': ['GET'],
+                '/agent/memory/omnimind/health': ['GET'], '/agent/memory/omnimind/tasks': ['GET'],
+            };
+            const path = typeof request.path === 'string' ? request.path : '';
+            const method = request.method || 'POST';
+            const taskMatch = /^\/agent\/tasks\/[a-zA-Z0-9_-]{1,64}(?:\/(approve|cancel|pause|resume|step|recover|report|omnimind-save|omnimind-checkpoint))?$/.test(path);
+            const sessionDeleteMatch = /^\/agent\/sessions\/[a-zA-Z0-9_-]{4,64}$/.test(path) && method === 'DELETE';
+            const memoryDeleteMatch = /^\/agent\/memory\/experiences\/[a-zA-Z0-9_-]{4,64}$/.test(path) && method === 'DELETE';
+            const routeAllowed = allowedAgentRoutes[path]?.includes(method) || sessionDeleteMatch || memoryDeleteMatch
+                || (taskMatch && (method === 'GET' || (method === 'POST' && /\/(approve|cancel|pause|resume|step|recover|omnimind-save|omnimind-checkpoint)$/.test(path))));
+            if (!routeAllowed) {
+                sendResponse({error: 'Blocked Agentic API path or method'});
+                return false;
+            }
+            (async () => {
+                if (!(await isAgenticEnabled())) return {ok: false, status: 403, error: 'Agentic mode is disabled.'};
+                const pageUrl = sender.url || sender.tab?.url || '';
+                let pageOrigin = '';
+                try { pageOrigin = new URL(pageUrl).origin; } catch { /* Reject below. */ }
+                const saved = chrome.storage?.local ? await chrome.storage.local.get('assistantAgenticOrigins') : {};
+                const allowedOrigins = Array.isArray(saved?.assistantAgenticOrigins) ? saved.assistantAgenticOrigins : [];
+                const readOnlyStatus = path === '/agent/status' && method === 'GET';
+                if (!sender.tab?.id || !pageOrigin || (!readOnlyStatus && !allowedOrigins.includes(pageOrigin))) {
+                    return {ok: false, status: 403, error: 'Agentic access requires this page to be authorized.'};
+                }
+                const {url, token} = await agenticConnection();
+                if (!token) return {ok: false, status: 401, error: 'Agentic API token is required in popup settings.'};
+                let body: string | undefined;
+                try { body = request.body === undefined ? undefined : JSON.stringify(request.body); }
+                catch { return {error: 'Invalid Agentic request body'}; }
+                const response = await fetch(`${url}${path}`, {
+                    signal: AbortSignal.timeout(60000), method,
+                    headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
+                    body, redirect: 'error',
+                });
+                const text = await response.text();
+                let data;
+                try { data = text ? JSON.parse(text) : {}; }
+                catch { data = {detail: text || 'Unexpected Agentic server response'}; }
+                return {ok: response.ok, status: response.status, data};
+            })().then(sendResponse).catch(error => sendResponse({
+                error: error.name === 'TimeoutError' ? 'Agentic request timed out.'
+                    : /backend URL|Backend connection|loopback URL/.test(error.message) ? error.message
+                    : 'Agentic backend is unavailable.',
+            }));
+            return true;
+        }
     }
 
     // Unknown action — respond immediately so the sender doesn't hang

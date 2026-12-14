@@ -9,8 +9,12 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = ('manifest.json', 'background.js', 'editor-bridge.js', 'automation-policy.js',
              'detached-panel-background.js', 'detached-panel.html', 'detached-panel.js',
-             'question-visuals.js', 'answer-requests.js', 'coding-automation.js', 'coding-batch.js', 'content.js', 'journal-automation.js', 'popup.html', 'popup.js', 'history.html', 'history.js', 'history.css', 'styles.css')
-BACKEND = ('server/main.py', 'server/study_tools.py', 'server/watchdog_server.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/local_security.py', 'server/vision_images.py', 'server/kev_client.py', 'server/journal.py', 'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
+             'question-visuals.js', 'answer-requests.js', 'coding-automation.js', 'coding-batch.js', 'content.js', 'journal-automation.js',
+             'agentic-bootstrap.js', 'agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js',
+             'popup.html', 'popup.js', 'history.html', 'history.js', 'history.css', 'styles.css')
+BACKEND = ('server/main.py', 'server/study_tools.py', 'server/watchdog_server.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/local_security.py', 'server/vision_images.py', 'server/kev_client.py', 'server/journal.py',
+           'server/agentic_memory.py', 'server/agentic_planner.py', 'server/agentic_router.py', 'server/agentic_verifier.py', 'server/agentic_orchestrator.py', 'server/agentic_transport.py', 'server/agentic_mcp.py', 'server/agentic_oauth.py', 'server/omnimind_client.py',
+           'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
            'server/.env.example', 'server/Dockerfile', 'server/.dockerignore',
            'docker-compose.yml', 'README.md', 'LICENSE', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md',
            'docs/SETUP.md', 'docs/API.md', 'docs/JOURNALS.md', 'docs/ARCHITECTURE.md', 'docs/AUDIT.md', 'docs/LAUNCH.md',
@@ -29,7 +33,7 @@ def release_files():
     tests += tuple(path.relative_to(ROOT).as_posix() for path in sorted((ROOT/'server').glob('test_*.py')))
     source = tuple(dict.fromkeys((*extension_assets, *typescript, *BACKEND, *tests, 'extension/fixtures/ccbp-ordering.html',
         'package.json','package-lock.json','tsconfig.json','.gitignore','.editorconfig','AGENTS.md','scripts/check_repo.py',
-        'scripts/package_release.py','scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_separate_panel.cjs','scripts/test_extension.cjs',
+        'scripts/package_release.py','scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_separate_panel.cjs','scripts/test_phase2_browser.cjs','scripts/test_extension.cjs',
         'scripts/open_practice.cjs','scripts/test_open_practice.cjs','scripts/test_practice_safety.cjs',
         'Open practice.cmd','manage_server.ps1','server_controller.py','setup_autostart_and_hotkey.ps1','start_server.ps1','toggle_server.ps1','test_system.py',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',

@@ -229,7 +229,7 @@ function browserAssistantJournal(global) {
         if (event.code !== 'KeyJ' && String(event.key).toLowerCase() !== 'j') return;
         if (!document.contains(panel) || storageKey !== `assistantJournal:${location.pathname}`) return;
         event.preventDefault();
-        if (!running && !button.disabled) button.click();
+        if (!running && !button.disabled) void startJournal();
     };
     document.addEventListener('keydown', shortcutListener, true);
     let lastNotifiedState = '';
@@ -241,7 +241,7 @@ function browserAssistantJournal(global) {
     }
     const controller = {
         path: location.pathname,
-        start() {button.click();},
+        start() {void startJournal();},
         stop() {
             generation++; draft = null; running = false; paused = false; submitting = false; starting = false;
             filled = false; waitingForTimer = false;
@@ -383,7 +383,7 @@ function browserAssistantJournal(global) {
         } catch (error) { if (run === generation) {draft = null; filled = false; waitingForTimer = false; idleState = 'ERROR'; status.textContent = error.message;} }
         finally { if (run === generation) {submitting = false; if (!waitingForTimer) {running = false; global.BrowserAssistantJournalBusy = false; button.disabled = false;} notify();} }
     }
-    button.addEventListener('click', async () => {
+    const startJournal = async () => {
         if (running) return;
         try { assertCurrentPage(); } catch (error) {status.textContent = error.message; return;}
         refreshInfo();
@@ -427,7 +427,8 @@ function browserAssistantJournal(global) {
             notify();
             await fillAndSubmit();
         } catch (error) { if (run !== generation) return; draft = null; filled = false; waitingForTimer = false; running = false; idleState = 'ERROR'; global.BrowserAssistantJournalBusy = false; button.disabled = false; status.textContent = String(error.message); notify(); }
-    });
+    };
+    button.addEventListener('click', startJournal);
     refreshInfo();
     void loadCountdown();
     void updateCountdown();
@@ -443,7 +444,7 @@ function browserAssistantJournal(global) {
         const pending = JSON.parse(sessionStorage.getItem('assistantPendingJournal') || 'null');
         if (pending?.path === location.pathname && Date.now() - pending.createdAt < 300000) {
             sessionStorage.removeItem('assistantPendingJournal');
-            button.click();
+            void startJournal();
         }
     } catch { /* Opening the journal without auto-start remains available. */ }
     lastNotifiedState = JSON.stringify(controller.getState());

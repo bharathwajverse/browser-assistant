@@ -1,3 +1,10 @@
+# 3.1.0
+
+- Integrate upstream v3.0.2 agentic features (planner, router, verifier, orchestrator, memory, MCP transport, OAuth, OmniMind client) with opt-in defaults and scoped auth.
+- Fix question-image SSRF: remove privileged background-worker `questionImage` fetch; images are now read directly in the isolated content-script context under page-origin CORS rules (`extension/src/question-visuals.ts`). No page-controlled DNS name is ever fetched by the extension service worker.
+- Add regression test proving no privileged background fetch for page-controlled DNS names, including rebinding-prone hostnames.
+- Synchronize version to 3.1.0 across package.json, package-lock.json, extension/manifest.json, server/main.py; point repository URL to bharathwajverse/browser-assistant.
+
 # 2.9.76
 
 - Verify simple one-dimensional NumPy integer index arithmetic directly for code-output MCQs when exactly one displayed choice matches. This avoids model disagreement and HTTP 422 for the reported `u[-1] + u[0]` example while rejecting unsupported code and ambiguous choices.

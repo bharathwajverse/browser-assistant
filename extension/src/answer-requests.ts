@@ -37,15 +37,38 @@
         return /network|fetch|offline|timed?\s*out|timeout|did not respond|connection|temporar|background script did not respond|message port closed|message channel closed/i.test(text);
     }
     async function run({request,active,current,ready,onRetry,sleep}) {
+        // Portals can briefly unmount an unchanged question while rendering a
+        // response. Wait for its exact identity to return before discarding a
+        // completed solve; a real change still fails closed after the bound.
+        async function currentAfterRerender() {
+            if (current()) return true;
+            for (let waited=0;waited<600;waited+=100) {
+                if (!active()) return false;
+                await sleep(100);
+                if (!active()) return false;
+                if (current()) return true;
+            }
+            return false;
+        }
         let attempts=3;
         let rateLimitWaits=0;
         let budgetRetries=0;
         let verificationRetries=0;
         for (let attempt=1;attempt<=attempts;attempt++) {
             if (!active() || !(await ready()) || !active()) return null;
+            if (!(await currentAfterRerender())) {
+                if (!active()) return null;
+                throw new Error('Question changed while requesting an answer. No answer was selected.');
+            }
+            if (!active() || !(await ready()) || !active()) return null;
             if (!current()) throw new Error('Question changed while requesting an answer. No answer was selected.');
             try {
                 const response=await request();
+                if (!active() || !(await ready()) || !active()) return null;
+                if (!(await currentAfterRerender())) {
+                    if (!active()) return null;
+                    throw new Error('Question changed while requesting an answer. No answer was selected.');
+                }
                 if (!active() || !(await ready()) || !active()) return null;
                 if (!current()) throw new Error('Question changed while requesting an answer. No answer was selected.');
                 if (!response?.ok) throw failure(response);

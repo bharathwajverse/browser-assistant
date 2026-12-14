@@ -185,6 +185,11 @@ function mountJournalCountdown(signal: AbortSignal) {
         root.addEventListener('pointerup', stopDragging);
         root.addEventListener('pointercancel', stopDragging);
         root.addEventListener('click', (event) => {
+            if (!isTrustedPanelGesture(event)) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                return;
+            }
             if (!suppressNextClick) return;
             suppressNextClick = false;
             event.preventDefault();
@@ -301,13 +306,16 @@ function mountJournalCountdown(signal: AbortSignal) {
     let automationNotice = '';
     try {
         const saved = JSON.parse(sessionStorage.getItem(directRunKey) || 'null');
+        const startedAt = Date.parse(saved?.started_at);
         if (saved?.status === 'Running' && new URL(saved.url).origin === location.origin
-            && Date.now() - Date.parse(saved.started_at) < 8 * 60 * 60 * 1000) directRun = saved;
+            && Number.isFinite(startedAt) && startedAt <= Date.now() + 5000
+            && Date.now() - startedAt < 8 * 60 * 60 * 1000) directRun = saved;
     } catch { /* The shortcut still works when storage is unavailable. */ }
 
     let panelToken = '';
     let floatingMinimal = false;
     const panelControlSelector = 'button,input,select,textarea,summary';
+    const panelControls = new WeakMap<Element, string>();
 
     function panelControlIdFor(control: Element, index: number) {
         return control.getAttribute('data-panel-control') || control.id || `ctrl:${control.tagName.toLowerCase()}:${index}`;
@@ -331,6 +339,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         const copies = copy.querySelectorAll(panelControlSelector);
         root.querySelectorAll<HTMLElement>(panelControlSelector).forEach((control, index) => {
             const id = panelControlIdFor(control, index);
+            panelControls.set(control, id);
             const clone = copies[index];
             clone.setAttribute('data-panel-control', id);
             if (control instanceof HTMLTextAreaElement) clone.textContent = control.value;
@@ -346,6 +355,11 @@ function mountJournalCountdown(signal: AbortSignal) {
             clone.toggleAttribute('open', Boolean(originalDetails[index]?.open));
         });
         return {ok: true, html: copy.innerHTML, countdown: journalCountdown?.getCountdownLabel() || '', notice: automationNotice};
+    }
+
+    const trustedPanelEvents = new WeakSet<Event>();
+    function isTrustedPanelGesture(event?: Event) {
+        return !event || event.isTrusted !== false || trustedPanelEvents.has(event);
     }
 
     function panelAction(request: AssistantMessage) {
@@ -376,7 +390,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             return {ok: true};
         }
         const control = [...root.querySelectorAll<HTMLElement>(panelControlSelector)]
-            .find((element, index) => panelControlIdFor(element, index) === request.panelControl);
+            .find(element => panelControls.get(element) === request.panelControl);
         if (!control || control.closest('[hidden]') || control.matches(':disabled')) {
             return {error: 'The panel changed. Try the control again.'};
         }
@@ -385,7 +399,10 @@ function mountJournalCountdown(signal: AbortSignal) {
                 const content = exportQuestionDiagnostic(true);
                 return content ? {ok: true, download: {filename: 'question-controls.txt', content}} : {ok: true};
             }
-            control.click();
+            const click = new MouseEvent('click', {bubbles: true, cancelable: true, composed: true});
+            trustedPanelEvents.add(click);
+            try { control.dispatchEvent(click); }
+            finally { trustedPanelEvents.delete(click); }
         } else if (request.operation === 'value' && typeof request.value === 'string' && request.value.length <= 20000
             && (control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement || control instanceof HTMLInputElement)) {
             if (control instanceof HTMLSelectElement && ![...control.options].some(option => option.value === request.value)) {
@@ -1299,7 +1316,8 @@ function mountJournalCountdown(signal: AbortSignal) {
         let saved;
         try { saved = JSON.parse(sessionStorage.getItem(CODING_BATCH_KEY) || 'null'); } catch { return false; }
         if (!saved) return false;
-        if (saved.origin !== location.origin || Date.now() - saved.updatedAt > 120000) {
+        if (saved.origin !== location.origin || !Number.isFinite(saved.updatedAt)
+            || saved.updatedAt > Date.now() + 5000 || Date.now() - saved.updatedAt > 120000) {
             sessionStorage.removeItem(CODING_BATCH_KEY); return false;
         }
         await startCodingBatch(saved);
@@ -2234,9 +2252,12 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     async function saveScanHistory(results, provider, scanType, language = null) {
         try {
+            const safeUrl = window.location.origin && window.location.origin !== 'null'
+                ? window.location.origin + window.location.pathname
+                : window.location.href.split(/[?#]/)[0];
             const response = await apiRequest('/history', 'POST', {
                 scan_type: scanType,
-                url: window.location.href,
+                url: safeUrl,
                 provider: provider || 'unknown',
                 results: JSON.stringify(results),
                 language,
@@ -2352,7 +2373,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 try {
                     const elements = document.querySelectorAll(selector);
                     elements.forEach(el => {
-                        if (el.closest('#assistant-root')) return;
+                        if (el.closest('#assistant-root,#assistant-agentic-root')) return;
                         if (entries.some(entry => entry.el === el || entry.el.contains(el))) return;
                         const text = ((el as HTMLElement).innerText ?? el.textContent ?? '').trim();
                         if (!text || text.length <= 20 || seenTexts.has(text)) return;
@@ -2393,6 +2414,7 @@ function mountJournalCountdown(signal: AbortSignal) {
          */
         const noiseSelectors = [
             'script', 'style', 'noscript', 'template', 'input[type="password"]',
+            '[hidden]', '[aria-hidden="true"]', '[inert]',
             'nav', 'footer', 'header',
             '[class*="sidebar"]', '[class*="nav"]',
             '[class*="footer"]', '[class*="header"]',
@@ -2403,6 +2425,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             '[role="navigation"]', '[role="banner"]',
             '[role="complementary"]',
             '#assistant-root',
+            '#assistant-agentic-root',
         ];
 
         // Clone body to avoid modifying the real DOM
@@ -2414,6 +2437,10 @@ function mountJournalCountdown(signal: AbortSignal) {
                 clone.querySelectorAll(sel).forEach(el => el.remove());
             } catch (e) { /* skip invalid selectors */ }
         });
+        clone.querySelectorAll('[style]').forEach(el => {
+            const style = el.getAttribute('style') || '';
+            if (/(?:^|;)\s*display\s*:\s*none\b|(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(style)) el.remove();
+        });
 
         // textContent works on detached nodes; innerText requires layout
         const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
@@ -2422,7 +2449,7 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     function readSummaryPageText() {
         const source = document.querySelector('main,article,[role="main"]') || document.body;
-        const ignored = 'script,style,noscript,template,nav,footer,header,[aria-hidden="true"],[hidden],[data-private],#assistant-root,input,textarea,select';
+        const ignored = 'script,style,noscript,template,nav,footer,header,[aria-hidden="true"],[hidden],[data-private],#assistant-root,#assistant-agentic-root,input,textarea,select';
         const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
         const chunks: string[] = [];
         const visibleCache = new Map<Element, boolean>();
@@ -2823,7 +2850,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             let best: Element | null = null;
             let bestDiff = 20;
             for (const el of candidates) {
-                if (el.closest('#assistant-root')) continue;
+                if (el.closest('#assistant-root,#assistant-agentic-root')) continue;
                 const diff = el.scrollHeight - el.clientHeight;
                 if (el.clientHeight >= 250 && diff > bestDiff) {
                     const oy = typeof getComputedStyle === 'function' ? getComputedStyle(el).overflowY : 'auto';
@@ -2903,11 +2930,16 @@ function mountJournalCountdown(signal: AbortSignal) {
         let timeoutId;
         let panelVisibility = '';
         const countdownVisibility = journalCountdownBadge?.style.visibility;
+        const hiddenOverlays = ['#assistant-journal', '#assistant-automation-notice', '#assistant-agentic-root']
+            .map(selector => document.querySelector<HTMLElement>(selector))
+            .filter((el): el is HTMLElement => Boolean(el?.style))
+            .map(el => ({el, visibility: el.style.visibility}));
         try {
             // Keep extension UI out of the captured screenshot.
             panelVisibility = root.style.visibility;
             root.style.visibility = 'hidden';
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = 'hidden';
+            hiddenOverlays.forEach(item => { item.el.style.visibility = 'hidden'; });
             const context = await prepareVisionQuestionContext();
             const visuals = window.BrowserAssistantQuestionVisuals;
             const generalScan = !context.question && !context.codingQuestion && practiceType === 'auto' && !requestedLanguage;
@@ -2928,6 +2960,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
             root.style.visibility = panelVisibility;
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = countdownVisibility;
+            hiddenOverlays.forEach(item => { item.el.style.visibility = item.visibility; });
             await assertVisionQuestionCurrent(context);
             setLoading("Analyzing and cross-checking…");
 
@@ -2982,6 +3015,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         } finally {
             root.style.visibility = panelVisibility;
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = countdownVisibility;
+            hiddenOverlays.forEach(item => { item.el.style.visibility = item.visibility; });
             // Text Scan can hand off to Vision without a visible error. In that
             // case, leave its in-progress state for the caller to clear.
             if (!scanWasAlreadyRunning) {
@@ -3718,7 +3752,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             sessionStorage.removeItem(AUTO_RESUME_KEY);
         } catch { return; }
         const context = getAutomationContext();
-        const isFresh = Number.isFinite(resume?.createdAt) && Date.now() - resume.createdAt < 120000;
+        const isFresh = Number.isFinite(resume?.createdAt) && resume.createdAt <= Date.now() + 5000
+            && Date.now() - resume.createdAt < 120000;
         if (!isFresh || resume.targetId !== context.target?.id || context.mode !== 'FULL') return;
         if (resume.stage === 'instructor' && (resume.targetId !== 'ccbp-learning-practice'
             || (location.href !== resume.fromUrl && !isClassQuizRoute(location.pathname)))) return;

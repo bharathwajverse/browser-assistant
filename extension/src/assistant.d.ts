@@ -173,6 +173,61 @@ interface AssistantEditorElement extends HTMLTextAreaElement {
     CodeMirror?: AssistantCodeMirror;
 }
 interface Window {
+    BrowserAssistantAgenticPolicy?: {
+        STORAGE_KEY: string;
+        normalizeOrigin(rawUrl: string): string | null;
+        listAllowedOrigins(): Promise<string[]>;
+        isOriginAllowed(rawUrl: string): Promise<boolean>;
+        grantOrigin(rawUrl: string): Promise<string[]>;
+        revokeOrigin(rawUrl: string): Promise<string[]>;
+        detectRestrictedContext(loc: Location, doc: Document): {
+            restricted: boolean;
+            reason: string;
+            category: 'captcha' | 'proctoring' | 'credential_or_payment' | null;
+        };
+        canExecuteStep(step: {id: string; action: string; risk_tier: string; target_selector?: string | null}, options: {
+            originAllowed: boolean;
+            approvedStepIds: string[];
+            restricted: {restricted: boolean; reason: string; category: string | null};
+            targetElement?: Element | null;
+        }): {allowed: boolean; requiresApproval?: boolean; reason?: string};
+    };
+    BrowserAssistantAgenticExtractor?: {
+        extractSanitizedDomSnapshot(doc: Document, loc: Location, maxElements?: number): {
+            url: string;
+            origin: string;
+            title: string;
+            elements: {
+                index: number;
+                tag: string;
+                type: string;
+                role: string;
+                label: string;
+                selector: string | null;
+                disabled: boolean;
+                isSensitive: boolean;
+            }[];
+            textSummary: string;
+            suspiciousHiddenSignals: number;
+            injectionDetected?: boolean;
+        };
+        wrapUntrustedSnapshot(snapshot: unknown): string;
+        redactScreenshotRegions(dataUrl: string, rects: {x: number; y: number; width: number; height: number}[]): Promise<string>;
+    };
+    BrowserAssistantAgenticExecutor?: {
+        executeAuthorizedStep(step: any, opts: any): Promise<{
+            ok: boolean;
+            failure_class?: 'TRANSIENT_NETWORK' | 'STALE_ELEMENT' | 'VALIDATION_ERROR' | 'PERMISSION_DENIED' | 'USER_ABORT' | 'POLICY_BLOCKED' | 'CHANGED_WEBPAGE' | 'MISSING_EVIDENCE' | 'STALE_CONTEXT';
+            error_message?: string;
+            before_snapshot: Record<string, unknown>;
+            after_snapshot: Record<string, unknown>;
+        }>;
+    };
+    BrowserAssistantAgenticMonitor?: {
+        mount(): Promise<void>;
+        unmount(): void;
+        getSnapshot(): {mounted: boolean; state: string; originAllowed: boolean};
+    };
     BrowserAssistantAnswerRequests: {
         failure(response: AssistantMessageResponse): Error;
         temporary(error: Error): boolean;

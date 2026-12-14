@@ -95,6 +95,37 @@ test('a changed question during an otherwise successful request cannot receive i
     let current=true;
     await assert.rejects(setup().run(options(async()=>{current=false;return success;},{current:()=>current})),/Question changed/);
 });
+test('a brief question rerender after the answer returns does not discard the verified response',async()=>{
+    let visible=true,waited=0;
+    const result=await setup().run(options(async()=>{visible=false;return success;},{
+        current:()=>visible,
+        sleep:async ms=>{waited+=ms;if(waited>=200)visible=true;},
+    }));
+    assert.equal(result,success);
+    assert.equal(waited,200);
+});
+test('Stop during a pre-request rerender wait prevents the API request',async()=>{
+    let active=true,calls=0;
+    const result=await setup().run(options(async()=>{calls++;return success;},{
+        active:()=>active,current:()=>false,sleep:async()=>{active=false;},
+    }));
+    assert.equal(result,null);
+    assert.equal(calls,0);
+});
+test('Pause during a post-response rerender wait holds the answer until resume',async()=>{
+    let visible=true,paused=false,resume,settled=false;
+    const resumed=new Promise(resolve=>{resume=resolve;});
+    const running=setup().run(options(async()=>{visible=false;paused=true;return success;},{
+        current:()=>visible,
+        sleep:async()=>{visible=true;},
+        ready:async()=>paused ? resumed : true,
+    })).then(result=>{settled=true;return result;});
+    await new Promise(setImmediate);
+    assert.equal(settled,false);
+    paused=false;
+    resume(true);
+    assert.equal(await running,success);
+});
 test('a completed old run cannot override a newer run after Stop or Start',async()=>{
     let active=true;
     const result=await setup().run(options(async()=>{active=false;return success;},{active:()=>active}));

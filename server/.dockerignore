@@ -14,3 +14,12 @@
 !local_security.py
 !vision_images.py
 !kev_client.py
+!agentic_memory.py
+!agentic_planner.py
+!agentic_router.py
+!agentic_verifier.py
+!agentic_orchestrator.py
+!agentic_transport.py
+!agentic_mcp.py
+!agentic_oauth.py
+!omnimind_client.py

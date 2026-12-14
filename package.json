@@ -1,11 +1,11 @@
 {
   "name": "browser-assistant",
-  "version": "2.9.76",
+  "version": "3.1.0",
   "description": "Chrome extension and local Python backend for exploring webpage questions and coding exercises",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/JaswanthCodeHub/browser-assistant.git"
+    "url": "git+https://github.com/bharathwajverse/browser-assistant.git"
   },
   "publishConfig": {
     "access": "public",
@@ -25,6 +25,11 @@
     "extension/coding-automation.js",
     "extension/coding-batch.js",
     "extension/content.js",
+    "extension/agentic-bootstrap.js",
+    "extension/agentic-policy.js",
+    "extension/agentic-extractor.js",
+    "extension/agentic-executor.js",
+    "extension/agentic-monitor.js",
     "extension/journal-automation.js",
     "extension/popup.html",
     "extension/popup.js",
@@ -46,14 +51,23 @@
     "server/requirements.lock.txt",
     "server/requirements.txt",
     "server/vision_images.py",
-    "server/kev_client.py"
+    "server/kev_client.py",
+    "server/agentic_memory.py",
+    "server/agentic_planner.py",
+    "server/agentic_router.py",
+    "server/agentic_verifier.py",
+    "server/agentic_orchestrator.py",
+    "server/agentic_transport.py",
+    "server/agentic_mcp.py",
+    "server/agentic_oauth.py",
+    "server/omnimind_client.py"
   ],
   "scripts": {
     "build": "tsc --project tsconfig.json && node scripts/mark_workspace_build.cjs",
     "prepack": "npm run build",
     "typecheck": "tsc --project tsconfig.json --noEmit",
     "test": "npm run build && node scripts/test_extension.cjs",
-    "test:browser": "npm run build && node --test scripts/test_separate_panel.cjs",
+    "test:browser": "npm run build && node --test scripts/test_separate_panel.cjs scripts/test_phase2_browser.cjs",
     "test:shortcuts": "npm run build && node --test scripts/test_keyboard_shortcuts.cjs",
     "test:tone": "npm run build && node --test scripts/test_panel_tone.cjs"
   },
